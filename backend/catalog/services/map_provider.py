@@ -1,0 +1,258 @@
+import hashlib
+import json
+import math
+import threading
+import time
+from urllib.error import HTTPError, URLError
+from urllib.parse import urlencode
+from urllib.request import Request, urlopen
+
+from django.conf import settings
+from django.core.cache import cache
+
+
+MAP_STYLE_URL = "https://tiles.openfreemap.org/styles/liberty"
+MAP_ATTRIBUTION = "© OpenStreetMap contributors · © OpenMapTiles"
+SUPPORTED_VEHICLES = frozenset({"bicycle", "motorbike", "car"})
+_NOMINATIM_LOCK = threading.Lock()
+_LAST_NOMINATIM_REQUEST = 0.0
+_USER_AGENT = "EnategaDeliveryPrototype/1.0 (+https://enatega.com)"
+_MOCK_PLACES = (
+    {
+        "label": "Parque Central, San José, Costa Rica",
+        "latitude": 9.9325,
+        "longitude": -84.0796,
+    },
+    {
+        "label": "Parque Central, Heredia, Costa Rica",
+        "latitude": 9.9982,
+        "longitude": -84.1165,
+    },
+    {
+        "label": "Parque Central, Cartago, Costa Rica",
+        "latitude": 9.8644,
+        "longitude": -83.9194,
+    },
+)
+_MOCK_VEHICLE_SPEED_KMH = {
+    "bicycle": 15.0,
+    "motorbike": 32.0,
+    "car": 24.0,
+}
+
+
+class MapProviderError(RuntimeError):
+    pass
+
+
+def _cache_key(prefix, value):
+    digest = hashlib.sha256(value.encode("utf-8")).hexdigest()
+    return f"map-provider:{prefix}:{digest}"
+
+
+def _fetch_json(url):
+    request = Request(url, headers={"User-Agent": _USER_AGENT})
+    try:
+        with urlopen(request, timeout=8) as response:
+            payload = response.read(1_000_001)
+    except (HTTPError, URLError, TimeoutError) as error:
+        raise MapProviderError("The public map service could not be reached.") from error
+
+    if len(payload) > 1_000_000:
+        raise MapProviderError("The public map service response was too large.")
+
+    try:
+        return json.loads(payload)
+    except (json.JSONDecodeError, UnicodeDecodeError) as error:
+        raise MapProviderError("The public map service returned invalid data.") from error
+
+
+def _wait_for_nominatim():
+    global _LAST_NOMINATIM_REQUEST
+
+    with _NOMINATIM_LOCK:
+        now = time.monotonic()
+        delay = 1.0 - (now - _LAST_NOMINATIM_REQUEST)
+        if delay > 0:
+            time.sleep(delay)
+        _LAST_NOMINATIM_REQUEST = time.monotonic()
+
+
+def _validated_point(latitude, longitude):
+    try:
+        latitude = float(latitude)
+        longitude = float(longitude)
+    except (TypeError, ValueError) as error:
+        raise ValueError("Coordinates must be numbers.") from error
+
+    if (
+        not math.isfinite(latitude)
+        or not math.isfinite(longitude)
+        or not -90 <= latitude <= 90
+        or not -180 <= longitude <= 180
+    ):
+        raise ValueError("Coordinates are outside valid latitude/longitude ranges.")
+
+    return latitude, longitude
+
+
+def _haversine_km(start, end):
+    start_latitude, start_longitude = map(math.radians, start)
+    end_latitude, end_longitude = map(math.radians, end)
+    latitude_delta = end_latitude - start_latitude
+    longitude_delta = end_longitude - start_longitude
+    distance = (
+        math.sin(latitude_delta / 2) ** 2
+        + math.cos(start_latitude)
+        * math.cos(end_latitude)
+        * math.sin(longitude_delta / 2) ** 2
+    )
+    return 6371.0 * 2 * math.asin(math.sqrt(distance))
+
+
+def get_map_config():
+    return {
+        "mode": settings.MAPS_MODE,
+        "styleUrl": MAP_STYLE_URL,
+        "attribution": MAP_ATTRIBUTION,
+    }
+
+
+def search_places(query):
+    query = query.strip()
+    if not 3 <= len(query) <= 200:
+        raise ValueError("Search text must contain between 3 and 200 characters.")
+
+    if settings.MAPS_MODE == "mock":
+        normalized_query = query.casefold()
+        results = [
+            place
+            for place in _MOCK_PLACES
+            if normalized_query in place["label"].casefold()
+            or any(
+                token in place["label"].casefold()
+                for token in normalized_query.split()
+                if len(token) >= 3
+            )
+        ]
+        return {"source": "mock", "results": results}
+
+    cache_key = _cache_key("search", query.casefold())
+    cached = cache.get(cache_key)
+    if cached is not None:
+        return cached
+
+    _wait_for_nominatim()
+    url = "https://nominatim.openstreetmap.org/search?" + urlencode(
+        {"q": query, "format": "jsonv2", "limit": 5, "addressdetails": 1}
+    )
+    response = _fetch_json(url)
+    if not isinstance(response, list):
+        raise MapProviderError("The public geocoder returned an unexpected response.")
+
+    results = []
+    for item in response:
+        try:
+            latitude, longitude = _validated_point(item.get("lat"), item.get("lon"))
+        except ValueError:
+            continue
+        label = item.get("display_name")
+        if isinstance(label, str) and label:
+            results.append(
+                {
+                    "label": label,
+                    "latitude": latitude,
+                    "longitude": longitude,
+                }
+            )
+
+    result = {"source": "public", "results": results}
+    cache.set(cache_key, result, timeout=86_400)
+    return result
+
+
+def _mock_route(start, end, vehicle_type):
+    straight_distance_km = _haversine_km(start, end)
+    route_distance_m = straight_distance_km * 1.25 * 1000
+    duration_seconds = (
+        route_distance_m / 1000 / _MOCK_VEHICLE_SPEED_KMH[vehicle_type] * 3600
+    )
+    route_coordinates = []
+    for step in range(6):
+        fraction = step / 5
+        bend = math.sin(math.pi * fraction) * 0.001
+        latitude = start[0] + (end[0] - start[0]) * fraction + bend
+        longitude = start[1] + (end[1] - start[1]) * fraction - bend
+        route_coordinates.append([longitude, latitude])
+
+    return {
+        "source": "mock",
+        "vehicleType": vehicle_type,
+        "distanceMeters": round(route_distance_m),
+        "durationSeconds": round(duration_seconds),
+        "coordinates": route_coordinates,
+    }
+
+
+def get_route(start_latitude, start_longitude, end_latitude, end_longitude, vehicle_type):
+    start = _validated_point(start_latitude, start_longitude)
+    end = _validated_point(end_latitude, end_longitude)
+    vehicle_type = (vehicle_type or "").strip().lower()
+    if vehicle_type not in SUPPORTED_VEHICLES:
+        raise ValueError("Vehicle type must be bicycle, motorbike, or car.")
+
+    if settings.MAPS_MODE == "mock":
+        return _mock_route(start, end, vehicle_type)
+
+    coordinate_path = (
+        f"{start[1]:.6f},{start[0]:.6f};{end[1]:.6f},{end[0]:.6f}"
+    )
+    profile = "routed-bike" if vehicle_type == "bicycle" else "routed-car"
+    url = (
+        f"https://routing.openstreetmap.de/{profile}/route/v1/driving/"
+        f"{coordinate_path}?"
+        + urlencode({"overview": "full", "geometries": "geojson", "steps": "false"})
+    )
+    cache_key = _cache_key(
+        "route",
+        f"{vehicle_type}:{start[0]:.6f}:{start[1]:.6f}:{end[0]:.6f}:{end[1]:.6f}",
+    )
+    cached = cache.get(cache_key)
+    if cached is not None:
+        return cached
+
+    response = _fetch_json(url)
+    if not isinstance(response, dict):
+        raise MapProviderError("The public router returned an unexpected response.")
+    routes = response.get("routes")
+    if response.get("code") != "Ok" or not routes:
+        raise MapProviderError("The public router could not find a route.")
+
+    route = routes[0]
+    geometry = route.get("geometry") or {}
+    coordinates = geometry.get("coordinates")
+    try:
+        distance_meters = float(route["distance"])
+        duration_seconds = float(route["duration"])
+    except (KeyError, TypeError, ValueError) as error:
+        raise MapProviderError("The public router returned an invalid route.") from error
+
+    if (
+        not isinstance(coordinates, list)
+        or len(coordinates) < 2
+        or not math.isfinite(distance_meters)
+        or not math.isfinite(duration_seconds)
+        or distance_meters < 0
+        or duration_seconds < 0
+    ):
+        raise MapProviderError("The public router returned an invalid route.")
+
+    result = {
+        "source": "public",
+        "vehicleType": vehicle_type,
+        "distanceMeters": round(distance_meters),
+        "durationSeconds": round(duration_seconds),
+        "coordinates": coordinates,
+    }
+    cache.set(cache_key, result, timeout=3_600)
+    return result

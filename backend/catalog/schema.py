@@ -1,0 +1,1967 @@
+from math import asin, cos, radians, sin, sqrt
+
+import graphene
+from django.conf import settings
+from django.db.models import Count, Prefetch, Q
+from graphene.types.generic import GenericScalar
+from graphql import GraphQLError
+
+from accounts.models import DemoAccount
+from .models import (
+    Banner,
+    Category,
+    Cuisine,
+    DeliveryZone,
+    Product,
+    ProductDeal,
+    ProductVariation,
+    Restaurant,
+    ShopType as StoreShopType,
+    StoreConfiguration,
+)
+
+
+# ---------------------------------------------------------------------------
+# Enums & Inputs requeridos por el Admin Dashboard y Storefront
+# ---------------------------------------------------------------------------
+
+
+class UserTypeEnum(graphene.Enum):
+    ALL = "ALL"
+    USER = "USER"
+    VENDOR = "VENDOR"
+    RESTAURANT = "RESTAURANT"
+    RIDER = "RIDER"
+    ADMIN = "ADMIN"
+
+
+class OrderTypeEnum(graphene.Enum):
+    ALL = "ALL"
+    DELIVERY = "DELIVERY"
+    PICKUP = "PICKUP"
+
+
+class PaymentMethodEnum(graphene.Enum):
+    ALL = "ALL"
+    COD = "COD"
+    CARD = "CARD"
+    STRIPE = "STRIPE"
+    PAYPAL = "PAYPAL"
+    WALLET = "WALLET"
+
+
+class FetchShopTypeFilter(graphene.InputObjectType):
+    search = graphene.String()
+    is_active = graphene.Boolean(name="isActive")
+
+
+class PaginationInput(graphene.InputObjectType):
+    page = graphene.Int()
+    page_no = graphene.Int(name="pageNo")
+    limit = graphene.Int()
+    page_size = graphene.Int(name="pageSize")
+    rows_per_page = graphene.Int(name="rowsPerPage")
+
+
+class DateFilterInput(graphene.InputObjectType):
+    starting_date_snake = graphene.String(name="starting_date")
+    ending_date_snake = graphene.String(name="ending_date")
+    starting_date = graphene.String(name="startingDate")
+    ending_date = graphene.String(name="endingDate")
+    start_date = graphene.String(name="startDate")
+    end_date = graphene.String(name="endDate")
+
+
+class FiltersInput(graphene.InputObjectType):
+    search = graphene.String()
+    status = graphene.String()
+    user_type = graphene.String(name="userType")
+    page = graphene.Int()
+    limit = graphene.Int()
+
+
+class SingleUserSupportTicketsInput(graphene.InputObjectType):
+    user_id = graphene.ID(name="userId")
+    status = graphene.String()
+    page = graphene.Int()
+    limit = graphene.Int()
+    search = graphene.String()
+
+
+class PaginationMetaType(graphene.ObjectType):
+    total = graphene.Int()
+    total_count = graphene.Int(name="totalCount")
+    page = graphene.Int()
+    page_no = graphene.Int(name="pageNo")
+    current_page = graphene.Int(name="currentPage")
+    page_size = graphene.Int(name="pageSize")
+    total_pages = graphene.Int(name="totalPages")
+    has_next_page = graphene.Boolean(name="hasNextPage")
+    has_prev_page = graphene.Boolean(name="hasPrevPage")
+    has_more = graphene.Boolean(name="hasMore")
+
+
+# ---------------------------------------------------------------------------
+# Catálogo, Productos, Categorías y Tiendas
+# ---------------------------------------------------------------------------
+
+
+class DealType(graphene.ObjectType):
+    id = graphene.ID()
+    discount_type = graphene.String(name="discountType")
+    discount_value = graphene.Float(name="discountValue")
+    is_active = graphene.Boolean(name="isActive")
+
+
+class ProductVariationType(graphene.ObjectType):
+    id = graphene.ID()
+    mongo_id = graphene.ID(name="_id")
+    title = graphene.String()
+    price = graphene.Float()
+    discounted = graphene.Float()
+    is_out_of_stock = graphene.Boolean(name="isOutOfStock")
+    deal = graphene.Field(DealType)
+
+    @staticmethod
+    def resolve_mongo_id(parent, _info):
+        return getattr(parent, "id", None)
+
+    @staticmethod
+    def resolve_deal(parent, _info):
+        deal = getattr(parent, "deal", None)
+        return deal if deal and deal.is_active else None
+
+
+class ProductType(graphene.ObjectType):
+    id = graphene.ID()
+    mongo_id = graphene.ID(name="_id")
+    title = graphene.String()
+    description = graphene.String()
+    image = graphene.String()
+    category_id = graphene.ID(name="categoryId")
+    is_out_of_stock = graphene.Boolean(name="isOutOfStock")
+    variations = graphene.List(ProductVariationType)
+
+    @staticmethod
+    def resolve_mongo_id(parent, _info):
+        return getattr(parent, "id", None)
+
+    @staticmethod
+    def resolve_variations(parent, _info):
+        prefetched = getattr(parent, "active_variations", None)
+        if prefetched is not None:
+            return prefetched
+        return (
+            parent.variations.filter(is_active=True)
+            .select_related("deal")
+            .order_by("sort_order", "id")
+        )
+
+
+class SubCategoryType(graphene.ObjectType):
+    id = graphene.ID(name="_id")
+    name = graphene.String()
+    description = graphene.String()
+    image = graphene.String()
+    parent_id = graphene.ID(name="parentId")
+    is_active = graphene.Boolean(name="isActive")
+
+
+class CategoryPaginationType(graphene.ObjectType):
+    total_items = graphene.Int(name="totalItems")
+    has_more = graphene.Boolean(name="hasMore")
+
+
+class CategoryType(graphene.ObjectType):
+    id = graphene.ID()
+    mongo_id = graphene.ID(name="_id")
+    name = graphene.String()
+    icon = graphene.String()
+    image = graphene.String()
+    description = graphene.String()
+    item_count = graphene.Int(name="itemCount")
+    view_type = graphene.String(name="viewType")
+    pagination = graphene.Field(CategoryPaginationType)
+    items = graphene.List(ProductType)
+
+    @staticmethod
+    def resolve_mongo_id(parent, _info):
+        return getattr(parent, "id", None)
+
+    @staticmethod
+    def resolve_item_count(parent, _info):
+        if hasattr(parent, "active_item_count"):
+            return parent.active_item_count
+        return parent.products.filter(is_active=True).count()
+
+    @staticmethod
+    def resolve_pagination(parent, _info):
+        total_items = CategoryType.resolve_item_count(parent, _info)
+        preview_limit = getattr(parent, "preview_limit", 10)
+        return CategoryPaginationType(
+            total_items=total_items,
+            has_more=total_items > preview_limit,
+        )
+
+    @staticmethod
+    def resolve_items(parent, _info):
+        products = getattr(parent, "active_products", None)
+        if products is None:
+            products = list(
+                parent.products.filter(is_active=True)
+                .prefetch_related(
+                    Prefetch(
+                        "variations",
+                        queryset=ProductVariation.objects.filter(
+                            is_active=True
+                        ).select_related("deal"),
+                        to_attr="active_variations",
+                    )
+                )
+                .order_by("sort_order", "title")
+            )
+        return products[: getattr(parent, "preview_limit", 10)]
+
+
+class SingleVendorCategoryPaginationType(graphene.ObjectType):
+    current_page = graphene.Int(name="currentPage")
+    total_pages = graphene.Int(name="totalPages")
+    total_items = graphene.Int(name="totalItems")
+    has_more = graphene.Boolean(name="hasMore")
+
+
+class SingleVendorCategoryItemsType(graphene.ObjectType):
+    category_id = graphene.ID(name="categoryId")
+    category_name = graphene.String(name="categoryName")
+    items = graphene.List(ProductType)
+    pagination = graphene.Field(SingleVendorCategoryPaginationType)
+
+
+class BannerType(graphene.ObjectType):
+    id = graphene.ID(name="_id")
+    title = graphene.String()
+    description = graphene.String()
+    action = graphene.String()
+    screen = graphene.String()
+    file = graphene.String()
+    parameters = GenericScalar()
+    button_text = graphene.String(name="buttonText")
+    slug = graphene.String()
+    shop_type = graphene.String(name="shopType")
+
+
+class RestaurantLocationType(graphene.ObjectType):
+    coordinates = graphene.List(graphene.Float)
+
+    @staticmethod
+    def resolve_coordinates(parent, _info):
+        return parent.get("coordinates", [])
+
+
+class OpeningTimeSlotType(graphene.ObjectType):
+    start_time = graphene.List(graphene.String, name="startTime")
+    end_time = graphene.List(graphene.String, name="endTime")
+
+    @staticmethod
+    def resolve_start_time(parent, _info):
+        return parent.get("startTime", parent.get("start_time", []))
+
+    @staticmethod
+    def resolve_end_time(parent, _info):
+        return parent.get("endTime", parent.get("end_time", []))
+
+
+class OpeningTimeType(graphene.ObjectType):
+    day = graphene.String()
+    times = graphene.List(OpeningTimeSlotType)
+
+    @staticmethod
+    def resolve_day(parent, _info):
+        return parent.get("day", "")
+
+    @staticmethod
+    def resolve_times(parent, _info):
+        return parent.get("times", [])
+
+
+class RestaurantCategoryPreviewType(graphene.ObjectType):
+    id = graphene.ID(name="_id")
+    title = graphene.String()
+
+    @staticmethod
+    def resolve_title(parent, _info):
+        return parent.name
+
+
+class RestaurantPreviewType(graphene.ObjectType):
+    class Meta:
+        name = "RestaurantPreview"
+
+    id = graphene.ID(name="_id")
+    name = graphene.String()
+    image = graphene.String()
+    logo = graphene.String()
+    slug = graphene.String()
+    shop_type = graphene.String(name="shopType")
+    minimum_order = graphene.Float(name="minimumOrder")
+    delivery_time = graphene.Int(name="deliveryTime")
+    location = graphene.Field(RestaurantLocationType)
+    review_average = graphene.Float(name="reviewAverage")
+    review_count = graphene.Int(name="reviewCount")
+    categories = graphene.List(RestaurantCategoryPreviewType)
+    cuisines = graphene.List(graphene.String)
+    opening_times = graphene.List(OpeningTimeType, name="openingTimes")
+    is_available = graphene.Boolean(name="isAvailable")
+    is_active = graphene.Boolean(name="isActive")
+
+    @staticmethod
+    def resolve_location(parent, _info):
+        return parent.location or {"coordinates": []}
+
+    @staticmethod
+    def resolve_cuisines(parent, _info):
+        return list(parent.cuisines.order_by("name").values_list("name", flat=True))
+
+    @staticmethod
+    def resolve_categories(parent, _info):
+        return parent.categories.filter(is_active=True).order_by("sort_order", "name")
+
+    @staticmethod
+    def resolve_opening_times(parent, _info):
+        return parent.opening_times or []
+
+
+class RestaurantCarouselPreviewType(RestaurantPreviewType):
+    class Meta:
+        name = "RestaurantCarouselPreview"
+
+
+class RestaurantsPreviewType(graphene.ObjectType):
+    restaurants = graphene.List(RestaurantPreviewType)
+
+
+class CuisineType(graphene.ObjectType):
+    id = graphene.ID(name="_id")
+    name = graphene.String()
+    description = graphene.String()
+    image = graphene.String()
+    shop_type = graphene.String(name="shopType")
+
+
+class ShopTypeData(graphene.ObjectType):
+    id = graphene.ID(name="_id")
+    image = graphene.String()
+    name = graphene.String()
+    slug = graphene.String()
+    is_active = graphene.Boolean(name="isActive")
+
+
+class ShopTypesResult(graphene.ObjectType):
+    data = graphene.List(ShopTypeData)
+    total = graphene.Int()
+    total_count = graphene.Int(name="totalCount")
+    page = graphene.Int()
+    current_page = graphene.Int(name="currentPage")
+    page_size = graphene.Int(name="pageSize")
+    total_pages = graphene.Int(name="totalPages")
+    has_next_page = graphene.Boolean(name="hasNextPage")
+    has_prev_page = graphene.Boolean(name="hasPrevPage")
+
+
+class ZoneLocationType(graphene.ObjectType):
+    coordinates = GenericScalar()
+
+
+class DeliveryZoneType(graphene.ObjectType):
+    id = graphene.ID(name="_id")
+    title = graphene.String()
+    description = graphene.String()
+    location = graphene.Field(ZoneLocationType)
+    is_active = graphene.Boolean(name="isActive")
+
+    @staticmethod
+    def resolve_location(parent, _info):
+        return parent.location or {"coordinates": []}
+
+
+class DealSectionType(graphene.ObjectType):
+    items = graphene.List(ProductType)
+    total_count = graphene.Int(name="totalCount")
+    has_more = graphene.Boolean(name="hasMore")
+
+
+class DealsType(graphene.ObjectType):
+    limited_time = graphene.Field(DealSectionType, name="limitedTime")
+    weekly = graphene.Field(DealSectionType)
+    new_offers = graphene.Field(DealSectionType, name="newOffers")
+
+
+class SingleVendorDiscoveryType(graphene.ObjectType):
+    catalog_version = graphene.String(name="catalogVersion")
+    banners = graphene.List(BannerType)
+    categories = graphene.List(CategoryType)
+    deals = graphene.Field(DealsType)
+
+
+class PublicConfigurationType(graphene.ObjectType):
+    id = graphene.ID(name="_id")
+    currency = graphene.String()
+    currency_symbol = graphene.String(name="currencySymbol")
+    delivery_rate = graphene.Float(name="deliveryRate")
+    twilio_enabled = graphene.Boolean(name="twilioEnabled")
+    publishable_key = graphene.String(name="publishableKey")
+    web_client_id = graphene.String(name="webClientID")
+    web_amplitude_api_key = graphene.String(name="webAmplitudeApiKey")
+    google_map_libraries = graphene.String(name="googleMapLibraries")
+    google_color = graphene.String(name="googleColor")
+    web_sentry_url = graphene.String(name="webSentryUrl")
+    client_id = graphene.String(name="clientId")
+    app_amplitude_api_key = graphene.String(name="appAmplitudeApiKey")
+    customer_app_sentry_url = graphene.String(name="customerAppSentryUrl")
+    firebase_key = graphene.String(name="firebaseKey")
+    auth_domain = graphene.String(name="authDomain")
+    project_id = graphene.String(name="projectId")
+    storage_bucket = graphene.String(name="storageBucket")
+    msg_sender_id = graphene.String(name="msgSenderId")
+    app_id = graphene.String(name="appId")
+    terms_and_conditions = graphene.String(name="termsAndConditions")
+    privacy_policy = graphene.String(name="privacyPolicy")
+    skip_mobile_verification = graphene.Boolean(name="skipMobileVerification")
+    skip_email_verification = graphene.Boolean(name="skipEmailVerification")
+    cost_type = graphene.String(name="costType")
+
+    email = graphene.String()
+    email_name = graphene.String(name="emailName")
+    enable_email = graphene.Boolean(name="enableEmail")
+    sandbox = graphene.Boolean()
+    twilio_account_sid = graphene.String(name="twilioAccountSid")
+    twilio_phone_number = graphene.String(name="twilioPhoneNumber")
+    skip_whats_app_otp = graphene.Boolean(name="skipWhatsAppOTP")
+    twilio_whats_app_number = graphene.String(name="twilioWhatsAppNumber")
+    form_email = graphene.String(name="formEmail")
+    send_grid_enabled = graphene.Boolean(name="sendGridEnabled")
+    send_grid_email = graphene.String(name="sendGridEmail")
+    send_grid_email_name = graphene.String(name="sendGridEmailName")
+    dashboard_sentry_url = graphene.String(name="dashboardSentryUrl")
+    api_sentry_url = graphene.String(name="apiSentryUrl")
+    restaurant_app_sentry_url = graphene.String(name="restaurantAppSentryUrl")
+    rider_app_sentry_url = graphene.String(name="riderAppSentryUrl")
+    google_api_key = graphene.String(name="googleApiKey")
+    cloudinary_upload_url = graphene.String(name="cloudinaryUploadUrl")
+    android_client_id = graphene.String(name="androidClientID")
+    ios_client_id = graphene.String(name="iOSClientID")
+    expo_client_id = graphene.String(name="expoClientID")
+    has_email_password_configured = graphene.Boolean(
+        name="hasEmailPasswordConfigured"
+    )
+    has_paypal_secret_configured = graphene.Boolean(
+        name="hasPaypalSecretConfigured"
+    )
+    has_stripe_secret_configured = graphene.Boolean(
+        name="hasStripeSecretConfigured"
+    )
+    has_twilio_secret_configured = graphene.Boolean(
+        name="hasTwilioSecretConfigured"
+    )
+    has_send_grid_secret_configured = graphene.Boolean(
+        name="hasSendGridSecretConfigured"
+    )
+    measurement_id = graphene.String(name="measurementId")
+    is_paid_version = graphene.Boolean(name="isPaidVersion")
+    vapid_key = graphene.String(name="vapidKey")
+    is_multi_vendor = graphene.Boolean(name="isMultiVendor")
+    restaurant_count = graphene.Int(name="restaurantCount")
+    is_app_launched = graphene.Boolean(name="isAppLaunched")
+
+    @staticmethod
+    def resolve_web_client_id(parent, _info):
+        return settings.GOOGLE_CLIENT_ID or parent.web_client_id
+
+    @staticmethod
+    def resolve_vapid_key(parent, _info):
+        return parent.firebase_vapid_key
+
+    @staticmethod
+    def resolve_is_multi_vendor(_parent, _info):
+        return True
+
+    @staticmethod
+    def resolve_is_app_launched(_parent, _info):
+        return True
+
+    @staticmethod
+    def resolve_restaurant_count(_parent, _info):
+        return Restaurant.objects.filter(is_active=True).count()
+
+
+def _product_queryset():
+    return (
+        Product.objects.filter(is_active=True)
+        .order_by("sort_order", "title")
+        .prefetch_related(
+            Prefetch(
+                "variations",
+                queryset=ProductVariation.objects.filter(
+                    is_active=True
+                ).select_related("deal"),
+                to_attr="active_variations",
+            )
+        )
+    )
+
+
+def _deal_section(section, limit):
+    products = (
+        Product.objects.filter(
+            is_active=True,
+            variations__is_active=True,
+            variations__deal__is_active=True,
+            variations__deal__section=section,
+        )
+        .distinct()
+        .order_by("sort_order", "title")
+        .prefetch_related(
+            Prefetch(
+                "variations",
+                queryset=ProductVariation.objects.filter(
+                    is_active=True
+                ).select_related("deal"),
+                to_attr="active_variations",
+            )
+        )
+    )
+    total_count = products.count()
+    return DealSectionType(
+        items=list(products[:limit]),
+        total_count=total_count,
+        has_more=total_count > limit,
+    )
+
+
+def _restaurants_for_shop(shop_type=None):
+    restaurants = Restaurant.objects.filter(is_active=True).prefetch_related(
+        "cuisines"
+    )
+    if shop_type:
+        restaurants = restaurants.filter(shop_type__iexact=shop_type.strip())
+    return restaurants
+
+
+def _distance_km(restaurant, latitude, longitude):
+    coordinates = (restaurant.location or {}).get("coordinates", [])
+    if len(coordinates) != 2:
+        return float("inf")
+    try:
+        restaurant_longitude, restaurant_latitude = map(float, coordinates)
+    except (TypeError, ValueError):
+        return float("inf")
+
+    latitude_delta = radians(restaurant_latitude - latitude)
+    longitude_delta = radians(restaurant_longitude - longitude)
+    distance = (
+        sin(latitude_delta / 2) ** 2
+        + cos(radians(latitude))
+        * cos(radians(restaurant_latitude))
+        * sin(longitude_delta / 2) ** 2
+    )
+    return 6371 * 2 * asin(sqrt(distance))
+
+
+def _restaurant_page(restaurants, page, limit):
+    page = max(1, page or 1)
+    limit = max(1, min(limit or 10, 50))
+    start = (page - 1) * limit
+    return restaurants[start : start + limit]
+
+
+def _empty_pagination_meta(page=1, page_size=10):
+    return PaginationMetaType(
+        total=0,
+        total_count=0,
+        page=page,
+        page_no=page,
+        current_page=page,
+        page_size=page_size,
+        total_pages=0,
+        has_next_page=False,
+        has_prev_page=False,
+        has_more=False,
+    )
+
+
+# ---------------------------------------------------------------------------
+# Tipos de Pedidos, Usuarios, Finanzas, Reseñas y Soporte
+# ---------------------------------------------------------------------------
+
+
+class BusinessDetailsType(graphene.ObjectType):
+    bank_name = graphene.String(name="bankName")
+    account_name = graphene.String(name="accountName")
+    account_number = graphene.String(name="accountNumber")
+    account_code = graphene.String(name="accountCode")
+    bussiness_reg_no = graphene.String(name="bussinessRegNo")
+    company_reg_no = graphene.String(name="companyRegNo")
+    tax_rate = graphene.Float(name="taxRate")
+
+
+class OrderRestaurantStubType(graphene.ObjectType):
+    id = graphene.ID(name="_id")
+    unique_restaurant_id = graphene.String(name="unique_restaurant_id")
+    name = graphene.String()
+    slug = graphene.String()
+    image = graphene.String()
+    logo = graphene.String()
+    address = graphene.String()
+    phone = graphene.String()
+    city = graphene.String()
+    post_code = graphene.String(name="postCode")
+    username = graphene.String()
+    order_prefix = graphene.String(name="orderPrefix")
+    rating = graphene.Float()
+    review_average = graphene.Float(name="reviewAverage")
+    is_active = graphene.Boolean(name="isActive")
+    is_available = graphene.Boolean(name="isAvailable")
+    stripe_details_submitted = graphene.Boolean(name="stripeDetailsSubmitted")
+    commission_rate = graphene.Float(name="commissionRate")
+    bussiness_details = graphene.Field(
+        BusinessDetailsType, name="bussinessDetails"
+    )
+    location = graphene.Field(RestaurantLocationType)
+
+
+class WebNotificationType(graphene.ObjectType):
+    id = graphene.ID(name="_id")
+    title = graphene.String()
+    body = graphene.String()
+    read = graphene.Boolean()
+    navigate_to = graphene.String(name="navigateTo")
+    created_at = graphene.String(name="createdAt")
+
+
+class OrderAddonOptionStubType(graphene.ObjectType):
+    id = graphene.ID(name="_id")
+    title = graphene.String()
+    description = graphene.String()
+    price = graphene.Float()
+
+
+class OrderAddonStubType(graphene.ObjectType):
+    id = graphene.ID(name="_id")
+    title = graphene.String()
+    description = graphene.String()
+    quantity_minimum = graphene.Int(name="quantityMinimum")
+    quantity_maximum = graphene.Int(name="quantityMaximum")
+    options = graphene.List(OrderAddonOptionStubType)
+
+
+class OrderItemStubType(graphene.ObjectType):
+    id = graphene.ID(name="_id")
+    title = graphene.String()
+    description = graphene.String()
+    image = graphene.String()
+    quantity = graphene.Int()
+    variation = graphene.Field(ProductVariationType)
+    addons = graphene.List(OrderAddonStubType)
+    special_instructions = graphene.String(name="specialInstructions")
+    is_active = graphene.Boolean(name="isActive")
+    created_at = graphene.String(name="createdAt")
+    updated_at = graphene.String(name="updatedAt")
+
+
+class OrderDeliveryAddressStubType(graphene.ObjectType):
+    id = graphene.ID(name="_id")
+    location = graphene.Field(RestaurantLocationType)
+    delivery_address = graphene.String(name="deliveryAddress")
+    details = graphene.String()
+    label = graphene.String()
+
+    @staticmethod
+    def resolve_location(parent, _info):
+        return {
+            "coordinates": [
+                float(parent.longitude),
+                float(parent.latitude),
+            ]
+        }
+
+
+class OrderUserStubType(graphene.ObjectType):
+    id = graphene.ID(name="_id")
+    name = graphene.String()
+    email = graphene.String()
+    phone = graphene.String()
+
+
+class OrderRiderStubType(graphene.ObjectType):
+    id = graphene.ID(name="_id")
+    name = graphene.String()
+    email = graphene.String()
+    username = graphene.String()
+    phone = graphene.String()
+    image = graphene.String()
+    available = graphene.Boolean()
+    is_active = graphene.Boolean(name="isActive")
+    zone = graphene.Field(DeliveryZoneType)
+    vehicle_type = graphene.String(name="vehicleType")
+    assigned = graphene.Boolean()
+    account_number = graphene.String(name="accountNumber")
+    current_wallet_amount = graphene.Float(name="currentWalletAmount")
+    total_wallet_amount = graphene.Float(name="totalWalletAmount")
+    withdrawn_wallet_amount = graphene.Float(name="withdrawnWalletAmount")
+    bussiness_details = graphene.Field(
+        BusinessDetailsType, name="bussinessDetails"
+    )
+    created_at = graphene.String(name="createdAt")
+    updated_at = graphene.String(name="updatedAt")
+
+
+class OrderEtaStubType(graphene.ObjectType):
+    time = graphene.String()
+    distance = graphene.String()
+    status = graphene.String()
+    phase = graphene.String()
+    source = graphene.String()
+    ready_at = graphene.String(name="readyAt")
+    estimated_arrival_at = graphene.String(name="estimatedArrivalAt")
+    window_start_at = graphene.String(name="windowStartAt")
+    window_end_at = graphene.String(name="windowEndAt")
+    calculated_at = graphene.String(name="calculatedAt")
+    last_location_at = graphene.String(name="lastLocationAt")
+
+
+class OrderStubType(graphene.ObjectType):
+    id = graphene.ID(name="_id")
+    order_id = graphene.String(name="orderId")
+    order_status = graphene.String(name="orderStatus")
+    status = graphene.String()
+    payment_method = graphene.String(name="paymentMethod")
+    payment_status = graphene.String(name="paymentStatus")
+    order_amount = graphene.Float(name="orderAmount")
+    paid_amount = graphene.Float(name="paidAmount")
+    delivery_charges = graphene.Float(name="deliveryCharges")
+    tipping = graphene.Float()
+    taxation_amount = graphene.Float(name="taxationAmount")
+    created_at = graphene.String(name="createdAt")
+    reason = graphene.String()
+    is_picked_up = graphene.Boolean(name="isPickedUp")
+    is_active = graphene.Boolean(name="isActive")
+    preparation_time = graphene.Int(name="preparationTime")
+    completion_time = graphene.String(name="completionTime")
+    eta = graphene.Field(OrderEtaStubType)
+    accepted_at = graphene.String(name="acceptedAt")
+    picked_at = graphene.String(name="pickedAt")
+    delivered_at = graphene.String(name="deliveredAt")
+    cancelled_at = graphene.String(name="cancelledAt")
+    assigned_at = graphene.String(name="assignedAt")
+    instructions = graphene.String()
+    restaurant = graphene.Field(OrderRestaurantStubType)
+    delivery_address = graphene.Field(
+        OrderDeliveryAddressStubType, name="deliveryAddress"
+    )
+    items = graphene.List(OrderItemStubType)
+    user = graphene.Field(OrderUserStubType)
+    rider = graphene.Field(OrderRiderStubType)
+
+
+class ActiveOrdersResultType(graphene.ObjectType):
+    total_count = graphene.Int(name="totalCount")
+    orders = graphene.List(OrderStubType)
+
+
+class ReviewItemType(graphene.ObjectType):
+    id = graphene.ID(name="_id")
+    rating = graphene.Float()
+    description = graphene.String()
+    comment = graphene.String()
+    created_at = graphene.String(name="createdAt")
+    user = graphene.Field(OrderUserStubType)
+    order = graphene.Field(OrderStubType)
+
+
+class ReviewsByRestaurantResultType(graphene.ObjectType):
+    reviews = graphene.List(ReviewItemType)
+    ratings = graphene.Float()
+    total = graphene.Int()
+    total_count = graphene.Int(name="totalCount")
+
+
+class SupportTicketMessageType(graphene.ObjectType):
+    id = graphene.ID(name="_id")
+    message = graphene.String()
+    sender_type = graphene.String(name="senderType")
+    created_at = graphene.String(name="createdAt")
+
+
+class SupportTicketType(graphene.ObjectType):
+    id = graphene.ID(name="_id")
+    ticket_id = graphene.String(name="ticketId")
+    title = graphene.String()
+    subject = graphene.String()
+    description = graphene.String()
+    status = graphene.String()
+    priority = graphene.String()
+    created_at = graphene.String(name="createdAt")
+    updated_at = graphene.String(name="updatedAt")
+    user = graphene.Field(OrderUserStubType)
+    messages = graphene.List(SupportTicketMessageType)
+
+
+class SingleUserSupportTicketsResultType(graphene.ObjectType):
+    tickets = graphene.List(SupportTicketType)
+    data = graphene.List(SupportTicketType)
+    total_count = graphene.Int(name="totalCount")
+    current_page = graphene.Int(name="currentPage")
+    total_pages = graphene.Int(name="totalPages")
+
+
+class DashboardUsersType(graphene.ObjectType):
+    users_count = graphene.Int(name="usersCount")
+    vendors_count = graphene.Int(name="vendorsCount")
+    restaurants_count = graphene.Int(name="restaurantsCount")
+    riders_count = graphene.Int(name="ridersCount")
+
+
+class DashboardPercentageChangeType(graphene.ObjectType):
+    users_percent = graphene.Float(name="usersPercent")
+    vendors_percent = graphene.Float(name="vendorsPercent")
+    restaurants_percent = graphene.Float(name="restaurantsPercent")
+    riders_percent = graphene.Float(name="ridersPercent")
+
+
+class DashboardUsersByYearType(graphene.ObjectType):
+    users_count = graphene.List(graphene.Int, name="usersCount")
+    vendors_count = graphene.List(graphene.Int, name="vendorsCount")
+    restaurants_count = graphene.List(graphene.Int, name="restaurantsCount")
+    riders_count = graphene.List(graphene.Int, name="ridersCount")
+    percentage_change = graphene.Field(
+        DashboardPercentageChangeType, name="percentageChange"
+    )
+
+
+class DashboardOrdersByTypeResult(graphene.ObjectType):
+    value = graphene.List(graphene.Float)
+    label = graphene.List(graphene.String)
+
+
+class DashboardSalesByTypeResult(graphene.ObjectType):
+    value = graphene.List(graphene.Float)
+    label = graphene.List(graphene.String)
+
+
+class VendorStubType(graphene.ObjectType):
+    id = graphene.ID(name="_id")
+    unique_id = graphene.String(name="unique_id")
+    name = graphene.String()
+    email = graphene.String()
+    phone = graphene.String()
+    image = graphene.String()
+    user_type = graphene.String(name="userType")
+    is_active = graphene.Boolean(name="isActive")
+    created_at = graphene.String(name="createdAt")
+    updated_at = graphene.String(name="updatedAt")
+    restaurants = graphene.List(RestaurantPreviewType)
+
+
+class AdminUserStubType(graphene.ObjectType):
+    id = graphene.ID(name="_id")
+    name = graphene.String()
+    email = graphene.String()
+    phone = graphene.String()
+    phone_is_verified = graphene.Boolean(name="phoneIsVerified")
+    email_is_verified = graphene.Boolean(name="emailIsVerified")
+    is_active = graphene.Boolean(name="isActive")
+    status = graphene.String()
+    last_login = graphene.String(name="lastLogin")
+    notes = graphene.String()
+    user_type = graphene.String(name="userType")
+    created_at = graphene.String(name="createdAt")
+    updated_at = graphene.String(name="updatedAt")
+    notification_token = graphene.String(name="notificationToken")
+    is_order_notification = graphene.Boolean(name="isOrderNotification")
+    is_offer_notification = graphene.Boolean(name="isOfferNotification")
+    favourite = GenericScalar()
+    addresses = graphene.List(OrderDeliveryAddressStubType)
+
+    @staticmethod
+    def resolve_email(parent, _info):
+        return parent.identifier
+
+    @staticmethod
+    def resolve_status(parent, _info):
+        return "ACTIVE" if parent.is_active else "INACTIVE"
+
+    @staticmethod
+    def resolve_user_type(parent, _info):
+        return parent.role
+
+    @staticmethod
+    def resolve_created_at(parent, _info):
+        return parent.created_at.isoformat()
+
+    @staticmethod
+    def resolve_favourite(_parent, _info):
+        return []
+
+    @staticmethod
+    def resolve_addresses(parent, _info):
+        return parent.addresses.all()
+
+
+class AdminStaffStubType(graphene.ObjectType):
+    id = graphene.ID(name="_id")
+    name = graphene.String()
+    email = graphene.String()
+    phone = graphene.String()
+    is_active = graphene.Boolean(name="isActive")
+    user_type = graphene.String(name="userType")
+    permissions = graphene.List(graphene.String)
+    created_at = graphene.String(name="createdAt")
+    updated_at = graphene.String(name="updatedAt")
+
+
+class AdminRestaurantType(RestaurantPreviewType):
+    unique_restaurant_id = graphene.String(name="unique_restaurant_id")
+    address = graphene.String()
+    username = graphene.String()
+    order_prefix = graphene.String(name="orderPrefix")
+    tax = graphene.Float()
+    commission_rate = graphene.Float(name="commissionRate")
+    shop_type = graphene.String(name="shopType")
+    owner = graphene.Field(VendorStubType)
+    zone = graphene.Field(DeliveryZoneType)
+
+
+class RestaurantsPaginatedResult(graphene.ObjectType):
+    data = graphene.List(AdminRestaurantType)
+    total_count = graphene.Int(name="totalCount")
+    current_page = graphene.Int(name="currentPage")
+    total_pages = graphene.Int(name="totalPages")
+
+
+class UsersPaginatedResult(graphene.ObjectType):
+    data = graphene.List(AdminUserStubType)
+    total_count = graphene.Int(name="totalCount")
+    current_page = graphene.Int(name="currentPage")
+    total_pages = graphene.Int(name="totalPages")
+
+
+class CouponStubType(graphene.ObjectType):
+    id = graphene.ID(name="_id")
+    title = graphene.String()
+    discount = graphene.Float()
+    enabled = graphene.Boolean()
+    life_time_active = graphene.Boolean(name="lifeTimeActive")
+    start_date = graphene.String(name="startDate")
+    end_date = graphene.String(name="endDate")
+
+
+class TipStubType(graphene.ObjectType):
+    id = graphene.ID(name="_id")
+    tip_variations = graphene.List(graphene.Float, name="tipVariations")
+    enabled = graphene.Boolean()
+
+
+class AdminNotificationStubType(graphene.ObjectType):
+    id = graphene.ID(name="_id")
+    title = graphene.String()
+    body = graphene.String()
+    recipient_type = graphene.String(name="recipientType")
+    created_at = graphene.String(name="createdAt")
+
+
+class UserDropDownItemType(graphene.ObjectType):
+    id = graphene.ID(name="_id")
+    name = graphene.String()
+    email = graphene.String()
+    phone = graphene.String()
+
+
+class CreditRecordStubType(graphene.ObjectType):
+    id = graphene.ID(name="_id")
+    user = graphene.Field(OrderUserStubType)
+    user_id = graphene.Field(OrderUserStubType, name="userId")
+    order_id = graphene.String(name="orderId")
+    record_type = graphene.String(name="recordType")
+    amount = graphene.Float()
+    reason = graphene.String()
+    status = graphene.String()
+    created_at = graphene.String(name="createdAt")
+    updated_at = graphene.String(name="updatedAt")
+
+
+class AuditLogStubType(graphene.ObjectType):
+    id = graphene.ID(name="_id")
+    timestamp = graphene.String()
+    admin = graphene.Field(OrderUserStubType)
+    action = graphene.String()
+    target_type = graphene.String(name="targetType")
+    target_id = graphene.String(name="targetId")
+    changes = GenericScalar()
+    entity = graphene.String()
+    entity_id = graphene.String(name="entityId")
+    user = graphene.Field(OrderUserStubType)
+    details = GenericScalar()
+    created_at = graphene.String(name="createdAt")
+
+
+class AuditLogsResultType(graphene.ObjectType):
+    audit_logs = graphene.List(AuditLogStubType, name="auditLogs")
+    total_count = graphene.Int(name="totalCount")
+    current_page = graphene.Int(name="currentPage")
+    total_pages = graphene.Int(name="totalPages")
+
+
+class TransactionHistoryItemType(graphene.ObjectType):
+    id = graphene.ID(name="_id")
+    transaction_id = graphene.String(name="transactionId")
+    amount = graphene.Float()
+    amount_currency = graphene.String(name="amountCurrency")
+    amount_transferred = graphene.Float(name="amountTransferred")
+    to_bank = graphene.Field(BusinessDetailsType, name="toBank")
+    status = graphene.String()
+    user_type = graphene.String(name="userType")
+    user_id = graphene.String(name="userId")
+    payment_method = graphene.String(name="paymentMethod")
+    created_at = graphene.String(name="createdAt")
+    user = graphene.Field(OrderUserStubType)
+    restaurant = graphene.Field(OrderRestaurantStubType)
+    store = graphene.Field(OrderRestaurantStubType)
+    rider = graphene.Field(OrderRiderStubType)
+
+
+class TransactionHistoryResultType(graphene.ObjectType):
+    data = graphene.List(TransactionHistoryItemType)
+    pagination = graphene.Field(PaginationMetaType)
+    total_count = graphene.Int(name="totalCount")
+    current_page = graphene.Int(name="currentPage")
+    total_pages = graphene.Int(name="totalPages")
+
+
+class WithdrawRequestItemType(graphene.ObjectType):
+    id = graphene.ID(name="_id")
+    request_id = graphene.String(name="requestId")
+    request_amount = graphene.Float(name="requestAmount")
+    request_time = graphene.String(name="requestTime")
+    created_at = graphene.String(name="createdAt")
+    status = graphene.String()
+    user = graphene.Field(OrderUserStubType)
+    rider = graphene.Field(OrderRiderStubType)
+    restaurant = graphene.Field(OrderRestaurantStubType)
+    store = graphene.Field(OrderRestaurantStubType)
+
+
+class WithdrawRequestsResultType(graphene.ObjectType):
+    success = graphene.Boolean()
+    message = graphene.String()
+    data = graphene.List(WithdrawRequestItemType)
+    pagination = graphene.Field(PaginationMetaType)
+    total_count = graphene.Int(name="totalCount")
+    current_page = graphene.Int(name="currentPage")
+    total_pages = graphene.Int(name="totalPages")
+
+
+class PlatformEarningDetailType(graphene.ObjectType):
+    marketplace_commission = graphene.Float(name="marketplaceCommission")
+    delivery_commission = graphene.Float(name="deliveryCommission")
+    tax = graphene.Float()
+    total_earnings = graphene.Float(name="totalEarnings")
+    platform_fee = graphene.Float(name="platformFee")
+    commission = graphene.Float()
+
+
+class RiderEarningDetailType(graphene.ObjectType):
+    rider_id = graphene.Field(OrderRiderStubType, name="riderId")
+    total_earnings = graphene.Float(name="totalEarnings")
+    rider_earnings = graphene.Float(name="riderEarnings")
+    delivery_fee = graphene.Float(name="deliveryFee")
+    tip = graphene.Float()
+
+
+class StoreEarningDetailType(graphene.ObjectType):
+    store_id = graphene.Field(OrderRestaurantStubType, name="storeId")
+    total_earnings = graphene.Float(name="totalEarnings")
+    store_earnings = graphene.Float(name="storeEarnings")
+    order_amount = graphene.Float(name="orderAmount")
+
+
+class GrandTotalEarningsType(graphene.ObjectType):
+    platform_total = graphene.Float(name="platformTotal")
+    rider_total = graphene.Float(name="riderTotal")
+    store_total = graphene.Float(name="storeTotal")
+    grand_total = graphene.Float(name="grandTotal")
+
+
+class EarningBreakdownType(graphene.ObjectType):
+    id = graphene.ID(name="_id")
+    order_id = graphene.String(name="orderId")
+    order_type = graphene.String(name="orderType")
+    payment_method = graphene.String(name="paymentMethod")
+    created_at = graphene.String(name="createdAt")
+    updated_at = graphene.String(name="updatedAt")
+    platform_earnings = graphene.Field(
+        PlatformEarningDetailType, name="platformEarnings"
+    )
+    rider_earnings = graphene.Field(
+        RiderEarningDetailType, name="riderEarnings"
+    )
+    store_earnings = graphene.Field(
+        StoreEarningDetailType, name="storeEarnings"
+    )
+
+
+class EarningItemType(graphene.ObjectType):
+    id = graphene.ID(name="_id")
+    order_id = graphene.String(name="orderId")
+    order_type = graphene.String(name="orderType")
+    payment_method = graphene.String(name="paymentMethod")
+    order_amount = graphene.Float(name="orderAmount")
+    grand_total_earnings = graphene.Field(
+        GrandTotalEarningsType, name="grandTotalEarnings"
+    )
+    earnings = graphene.Field(EarningBreakdownType)
+    created_at = graphene.String(name="createdAt")
+
+
+class EarningsResultType(graphene.ObjectType):
+    success = graphene.Boolean()
+    message = graphene.String()
+    data = graphene.List(EarningItemType)
+    pagination = graphene.Field(PaginationMetaType)
+    total_count = graphene.Int(name="totalCount")
+    current_page = graphene.Int(name="currentPage")
+    total_pages = graphene.Int(name="totalPages")
+
+
+class SubscriptionPlanItemType(graphene.ObjectType):
+    id = graphene.ID()
+    mongo_id = graphene.ID(name="_id")
+    name = graphene.String()
+    description = graphene.String()
+    price = graphene.Float()
+    amount = graphene.Float()
+    interval = graphene.String()
+    interval_count = graphene.Int(name="intervalCount")
+    product_name = graphene.String(name="productName")
+    product_id = graphene.String(name="productId")
+    duration = graphene.Int()
+    is_active = graphene.Boolean(name="isActive")
+
+
+class SubscriptionPlansResultType(graphene.ObjectType):
+    plans = graphene.List(SubscriptionPlanItemType)
+
+
+class TicketUserStubType(graphene.ObjectType):
+    id = graphene.ID(name="_id")
+    name = graphene.String()
+    email = graphene.String()
+    phone = graphene.String()
+    user_type = graphene.String(name="userType")
+    is_active = graphene.Boolean(name="isActive")
+    unread_count = graphene.Int(name="unreadCount")
+    last_message = graphene.String(name="lastMessage")
+    updated_at = graphene.String(name="updatedAt")
+
+
+class TicketUsersResultType(graphene.ObjectType):
+    users = graphene.List(TicketUserStubType)
+    data = graphene.List(TicketUserStubType)
+    docs_count = graphene.Int(name="docsCount")
+    total_count = graphene.Int(name="totalCount")
+    current_page = graphene.Int(name="currentPage")
+    total_pages = graphene.Int(name="totalPages")
+
+
+# ---------------------------------------------------------------------------
+# Root Query de Catálogo y Admin
+# ---------------------------------------------------------------------------
+
+def _require_admin(info):
+    from accounts.schema import _account_from_request
+
+    account = _account_from_request(info.context)
+    if account is None:
+        raise GraphQLError(
+            "Authentication required",
+            extensions={"code": "UNAUTHENTICATED"},
+        )
+    if account.role != DemoAccount.Role.ADMIN:
+        raise GraphQLError(
+            "Administrator access required",
+            extensions={"code": "FORBIDDEN"},
+        )
+    return account
+
+
+class CatalogQuery(graphene.ObjectType):
+    single_vendor_discovery = graphene.Field(
+        SingleVendorDiscoveryType,
+        preview_limit=graphene.Int(name="previewLimit"),
+        deal_limit=graphene.Int(name="dealLimit"),
+    )
+    get_category_items_single_vendor = graphene.Field(
+        SingleVendorCategoryItemsType,
+        category_id=graphene.ID(required=True, name="categoryId"),
+        skip=graphene.Int(default_value=0),
+        limit=graphene.Int(default_value=24),
+        search=graphene.String(),
+    )
+    fetch_category_details_by_store_id = graphene.List(
+        CategoryType,
+        store_id=graphene.ID(name="storeId"),
+        restaurant_id=graphene.ID(name="restaurantId"),
+    )
+    popular_items = graphene.List(
+        ProductType,
+        restaurant_id=graphene.ID(name="restaurantId"),
+        store_id=graphene.ID(name="storeId"),
+        limit=graphene.Int(),
+    )
+    sub_categories = graphene.List(
+        SubCategoryType,
+        category_id=graphene.ID(name="categoryId"),
+        restaurant_id=graphene.ID(name="restaurantId"),
+        store_id=graphene.ID(name="storeId"),
+    )
+    public_configuration = graphene.Field(PublicConfigurationType)
+    configuration = graphene.Field(PublicConfigurationType)
+    admin_configuration = graphene.Field(PublicConfigurationType)
+    web_notifications = graphene.List(WebNotificationType)
+    notifications = graphene.List(AdminNotificationStubType)
+    orders = graphene.List(
+        OrderStubType,
+        user_id=graphene.ID(name="userId"),
+        restaurant_id=graphene.ID(name="restaurantId"),
+        status=graphene.String(),
+        limit=graphene.Int(),
+        offset=graphene.Int(),
+    )
+    get_users_past_orders = graphene.List(
+        OrderStubType,
+        user_id=graphene.ID(name="userId"),
+        limit=graphene.Int(),
+        offset=graphene.Int(),
+    )
+    get_users_active_orders = graphene.List(
+        OrderStubType,
+        user_id=graphene.ID(name="userId"),
+    )
+    all_orders_without_pagination = graphene.List(
+        OrderStubType,
+        date_keyword=graphene.String(name="dateKeyword"),
+        starting_date=graphene.String(name="starting_date"),
+        ending_date=graphene.String(name="ending_date"),
+        order_status=graphene.List(graphene.String, name="orderStatus"),
+        search=graphene.String(),
+    )
+    banners = graphene.List(BannerType)
+    cuisines = graphene.List(CuisineType)
+    attached_cuisines = graphene.List(CuisineType)
+    near_by_restaurants_cuisines = graphene.List(
+        CuisineType,
+        latitude=graphene.Float(),
+        longitude=graphene.Float(),
+        shop_type=graphene.String(name="shopType"),
+    )
+    near_by_restaurants_preview = graphene.Field(
+        RestaurantsPreviewType,
+        latitude=graphene.Float(),
+        longitude=graphene.Float(),
+        page=graphene.Int(),
+        limit=graphene.Int(),
+        shop_type=graphene.String(name="shopType"),
+    )
+    most_ordered_restaurants_preview = graphene.List(
+        RestaurantCarouselPreviewType,
+        latitude=graphene.Float(),
+        longitude=graphene.Float(),
+        page=graphene.Int(),
+        limit=graphene.Int(),
+        shop_type=graphene.String(name="shopType"),
+    )
+    top_rated_vendors_preview = graphene.List(
+        RestaurantCarouselPreviewType,
+        latitude=graphene.Float(),
+        longitude=graphene.Float(),
+    )
+    recent_order_restaurants_preview = graphene.List(
+        RestaurantCarouselPreviewType,
+        latitude=graphene.Float(),
+        longitude=graphene.Float(),
+    )
+    fetch_all_shop_types = graphene.Field(ShopTypesResult)
+    fetch_shop_types = graphene.Field(
+        ShopTypesResult,
+        filter=graphene.Argument(FetchShopTypeFilter),
+        pagination=graphene.Argument(PaginationInput),
+    )
+    zones = graphene.List(DeliveryZoneType)
+    riders = graphene.List(OrderRiderStubType)
+    staffs = graphene.List(AdminStaffStubType)
+    get_active_orders = graphene.Field(
+        ActiveOrdersResultType,
+        restaurant_id=graphene.ID(name="restaurantId"),
+        page=graphene.Int(),
+        rows_per_page=graphene.Int(name="rowsPerPage"),
+        order_status=graphene.List(graphene.String, name="orderStatus"),
+        actions=graphene.List(graphene.String),
+        search=graphene.String(),
+    )
+    get_dashboard_users = graphene.Field(DashboardUsersType)
+    get_dashboard_users_by_year = graphene.Field(
+        DashboardUsersByYearType,
+        year=graphene.Int(),
+    )
+    get_dashboard_orders_by_type = graphene.Field(DashboardOrdersByTypeResult)
+    get_dashboard_sales_by_type = graphene.Field(DashboardSalesByTypeResult)
+    vendors = graphene.List(VendorStubType)
+    users = graphene.List(AdminUserStubType)
+    user = graphene.Field(AdminUserStubType, id=graphene.ID(required=True))
+    users_paginated = graphene.Field(
+        UsersPaginatedResult,
+        page=graphene.Int(),
+        limit=graphene.Int(),
+        search=graphene.String(),
+        registration_method=graphene.String(name="registrationMethod"),
+        status=graphene.String(),
+    )
+    restaurant = graphene.Field(
+        AdminRestaurantType,
+        id=graphene.ID(),
+        slug=graphene.String(),
+    )
+    restaurants = graphene.List(AdminRestaurantType)
+    restaurants_paginated = graphene.Field(
+        RestaurantsPaginatedResult,
+        page=graphene.Int(),
+        rows_per_page=graphene.Int(name="rowsPerPage"),
+        limit=graphene.Int(),
+        search=graphene.String(),
+        shop_type=graphene.String(name="shopType"),
+    )
+    reviews_by_restaurant = graphene.Field(
+        ReviewsByRestaurantResultType,
+        restaurant=graphene.String(),
+        restaurant_id=graphene.ID(name="restaurantId"),
+        slug=graphene.String(),
+    )
+    coupons = graphene.List(CouponStubType)
+    tips = graphene.Field(TipStubType)
+    get_all_users_drop_down_search = graphene.List(
+        UserDropDownItemType,
+        search=graphene.String(),
+        search_term=graphene.String(name="searchTerm"),
+    )
+    get_all_credits_records = graphene.List(
+        CreditRecordStubType,
+        search=graphene.String(),
+        search_term=graphene.String(name="searchTerm"),
+        page=graphene.Int(),
+        limit=graphene.Int(),
+    )
+    audit_logs = graphene.Field(
+        AuditLogsResultType,
+        search=graphene.String(),
+        page=graphene.Int(),
+        limit=graphene.Int(),
+    )
+    transaction_history = graphene.Field(
+        TransactionHistoryResultType,
+        user_type=graphene.Argument(UserTypeEnum, name="userType"),
+        user_id=graphene.String(name="userId"),
+        search=graphene.String(),
+        page=graphene.Int(),
+        limit=graphene.Int(),
+        pagination=graphene.Argument(PaginationInput),
+        date_filter=graphene.Argument(DateFilterInput, name="dateFilter"),
+        starting_date=graphene.String(name="startingDate"),
+        ending_date=graphene.String(name="endingDate"),
+    )
+    withdraw_requests = graphene.Field(
+        WithdrawRequestsResultType,
+        user_type=graphene.Argument(UserTypeEnum, name="userType"),
+        user_id=graphene.String(name="userId"),
+        search=graphene.String(),
+        page=graphene.Int(),
+        limit=graphene.Int(),
+        pagination=graphene.Argument(PaginationInput),
+    )
+    earnings = graphene.Field(
+        EarningsResultType,
+        user_type=graphene.Argument(UserTypeEnum, name="userType"),
+        user_id=graphene.String(name="userId"),
+        order_type=graphene.Argument(OrderTypeEnum, name="orderType"),
+        payment_method=graphene.Argument(
+            PaymentMethodEnum, name="paymentMethod"
+        ),
+        search=graphene.String(),
+        page=graphene.Int(),
+        limit=graphene.Int(),
+        pagination=graphene.Argument(PaginationInput),
+        date_filter=graphene.Argument(DateFilterInput, name="dateFilter"),
+        starting_date=graphene.String(name="startingDate"),
+        ending_date=graphene.String(name="endingDate"),
+    )
+    get_all_subscription_plans = graphene.Field(SubscriptionPlansResultType)
+    get_ticket_users = graphene.Field(
+        TicketUsersResultType,
+        input=graphene.Argument(FiltersInput),
+        filters=graphene.Argument(FiltersInput),
+        page=graphene.Int(),
+        limit=graphene.Int(),
+    )
+    get_single_user_support_tickets = graphene.Field(
+        SingleUserSupportTicketsResultType,
+        input=graphene.Argument(SingleUserSupportTicketsInput),
+        user_id=graphene.ID(name="userId"),
+        page=graphene.Int(),
+        limit=graphene.Int(),
+    )
+
+    @staticmethod
+    def resolve_single_vendor_discovery(
+        _root, _info, preview_limit=10, deal_limit=20
+    ):
+        preview_limit = max(0, min(preview_limit or 10, 50))
+        deal_limit = max(0, min(deal_limit or 20, 50))
+
+        categories = (
+            Category.objects.filter(is_active=True, restaurant__isnull=True)
+            .annotate(
+                active_item_count=Count(
+                    "products", filter=Q(products__is_active=True)
+                )
+            )
+            .order_by("sort_order", "name")
+            .prefetch_related(
+                Prefetch(
+                    "products",
+                    queryset=_product_queryset(),
+                    to_attr="active_products",
+                )
+            )
+        )
+        for category in categories:
+            category.preview_limit = preview_limit
+
+        configuration = StoreConfiguration.objects.filter(pk=1).first()
+        if configuration is None:
+            configuration = StoreConfiguration()
+
+        return SingleVendorDiscoveryType(
+            catalog_version=configuration.catalog_version,
+            banners=Banner.objects.filter(is_active=True),
+            categories=categories,
+            deals=DealsType(
+                limited_time=_deal_section(
+                    ProductDeal.Section.LIMITED_TIME, deal_limit
+                ),
+                weekly=_deal_section(ProductDeal.Section.WEEKLY, deal_limit),
+                new_offers=_deal_section(
+                    ProductDeal.Section.NEW_OFFERS, deal_limit
+                ),
+            ),
+        )
+
+    @staticmethod
+    def resolve_get_category_items_single_vendor(
+        _root, _info, category_id, skip=0, limit=24, search=None
+    ):
+        try:
+            category_pk = int(category_id)
+        except (TypeError, ValueError) as error:
+            raise GraphQLError(
+                "Category ID must be an integer.",
+                extensions={"code": "BAD_USER_INPUT"},
+            ) from error
+
+        category = Category.objects.filter(
+            pk=category_pk,
+            is_active=True,
+            restaurant__isnull=True,
+        ).first()
+        if category is None:
+            return None
+
+        limit = max(1, min(limit or 24, 50))
+        offset = max(skip or 0, 0)
+        products = category.products.filter(is_active=True)
+        if search and search.strip():
+            products = products.filter(
+                Q(title__icontains=search.strip())
+                | Q(description__icontains=search.strip())
+            )
+
+        total_items = products.count()
+        items = list(
+            products.order_by("sort_order", "title")
+            .prefetch_related(
+                Prefetch(
+                    "variations",
+                    queryset=ProductVariation.objects.filter(
+                        is_active=True
+                    ).select_related("deal"),
+                    to_attr="active_variations",
+                )
+            )[offset : offset + limit]
+        )
+        total_pages = (total_items + limit - 1) // limit
+
+        return SingleVendorCategoryItemsType(
+            category_id=str(category.pk),
+            category_name=category.name,
+            items=items,
+            pagination=SingleVendorCategoryPaginationType(
+                current_page=offset // limit + 1,
+                total_pages=total_pages,
+                total_items=total_items,
+                has_more=offset + len(items) < total_items,
+            ),
+        )
+
+    @staticmethod
+    def resolve_fetch_category_details_by_store_id(
+        _root, _info, store_id=None, restaurant_id=None
+    ):
+        target_id = store_id or restaurant_id
+        queryset = Category.objects.filter(is_active=True)
+        if target_id:
+            try:
+                queryset = queryset.filter(restaurant_id=int(target_id))
+            except (TypeError, ValueError):
+                queryset = queryset.none()
+        return list(queryset.order_by("sort_order", "name"))
+
+    @staticmethod
+    def resolve_popular_items(
+        _root, _info, restaurant_id=None, store_id=None, limit=10
+    ):
+        target_id = restaurant_id or store_id
+        queryset = _product_queryset()
+        if target_id:
+            try:
+                queryset = queryset.filter(category__restaurant_id=int(target_id))
+            except (TypeError, ValueError):
+                queryset = queryset.none()
+        safe_limit = max(1, min(limit or 10, 50))
+        return list(queryset[:safe_limit])
+
+    @staticmethod
+    def resolve_sub_categories(
+        _root, _info, category_id=None, restaurant_id=None, store_id=None
+    ):
+        return []
+
+    @staticmethod
+    def resolve_public_configuration(_root, _info):
+        configuration = StoreConfiguration.objects.filter(pk=1).first()
+        return configuration or StoreConfiguration()
+
+    resolve_configuration = resolve_public_configuration
+    resolve_admin_configuration = resolve_public_configuration
+
+    @staticmethod
+    def resolve_web_notifications(_root, _info):
+        return []
+
+    @staticmethod
+    def resolve_notifications(_root, _info):
+        return []
+
+    @staticmethod
+    def resolve_orders(_root, _info, **kwargs):
+        return []
+
+    @staticmethod
+    def resolve_get_users_past_orders(_root, _info, **kwargs):
+        return []
+
+    @staticmethod
+    def resolve_get_users_active_orders(_root, _info, **kwargs):
+        return []
+
+    @staticmethod
+    def resolve_all_orders_without_pagination(_root, _info, **kwargs):
+        return []
+
+    @staticmethod
+    def resolve_banners(_root, _info):
+        return Banner.objects.filter(is_active=True)
+
+    @staticmethod
+    def resolve_cuisines(_root, _info):
+        return Cuisine.objects.all().order_by("name")
+
+    @staticmethod
+    def resolve_attached_cuisines(_root, _info):
+        return Cuisine.objects.filter(restaurants__is_active=True).distinct()
+
+    @staticmethod
+    def resolve_near_by_restaurants_cuisines(
+        _root, _info, latitude=None, longitude=None, shop_type=None
+    ):
+        restaurants = _restaurants_for_shop(shop_type)
+        return Cuisine.objects.filter(restaurants__in=restaurants).distinct()
+
+    @staticmethod
+    def resolve_near_by_restaurants_preview(
+        _root, _info, latitude=None, longitude=None, page=1, limit=10, shop_type=None
+    ):
+        restaurants = list(_restaurants_for_shop(shop_type))
+        if latitude is not None and longitude is not None:
+            restaurants.sort(
+                key=lambda restaurant: _distance_km(
+                    restaurant, latitude, longitude
+                )
+            )
+        return RestaurantsPreviewType(
+            restaurants=_restaurant_page(restaurants, page, limit)
+        )
+
+    @staticmethod
+    def resolve_most_ordered_restaurants_preview(
+        _root, _info, latitude=None, longitude=None, page=1, limit=10, shop_type=None
+    ):
+        restaurants = list(
+            _restaurants_for_shop(shop_type).order_by("-order_count", "name")
+        )
+        return _restaurant_page(restaurants, page, limit)
+
+    @staticmethod
+    def resolve_top_rated_vendors_preview(
+        _root, _info, latitude=None, longitude=None
+    ):
+        return _restaurants_for_shop().order_by("-review_average", "name")[:10]
+
+    @staticmethod
+    def resolve_recent_order_restaurants_preview(
+        _root, _info, latitude=None, longitude=None
+    ):
+        return []
+
+    @staticmethod
+    def resolve_fetch_all_shop_types(_root, _info):
+        items = list(StoreShopType.objects.filter(is_active=True))
+        total = len(items)
+        return ShopTypesResult(
+            data=items,
+            total=total,
+            total_count=total,
+            page=1,
+            current_page=1,
+            page_size=total or 10,
+            total_pages=1 if total else 0,
+            has_next_page=False,
+            has_prev_page=False,
+        )
+
+    @staticmethod
+    def resolve_fetch_shop_types(_root, _info, filter=None, pagination=None):
+        queryset = StoreShopType.objects.all().order_by("id")
+        if filter:
+            if filter.get("search"):
+                queryset = queryset.filter(
+                    name__icontains=filter["search"].strip()
+                )
+            if filter.get("is_active") is not None:
+                queryset = queryset.filter(is_active=filter["is_active"])
+
+        page = 1
+        limit = 10
+        if pagination:
+            page = max(
+                1, pagination.get("page_no") or pagination.get("page") or 1
+            )
+            limit = max(
+                1,
+                min(
+                    pagination.get("page_size")
+                    or pagination.get("limit")
+                    or pagination.get("rows_per_page")
+                    or 10,
+                    50,
+                ),
+            )
+
+        total_count = queryset.count()
+        total_pages = (total_count + limit - 1) // limit
+        start = (page - 1) * limit
+        return ShopTypesResult(
+            data=list(queryset[start : start + limit]),
+            total=total_count,
+            total_count=total_count,
+            page=page,
+            current_page=page,
+            page_size=limit,
+            total_pages=total_pages,
+            has_next_page=page < total_pages,
+            has_prev_page=page > 1,
+        )
+
+    @staticmethod
+    def resolve_zones(_root, _info):
+        return DeliveryZone.objects.all()
+
+    @staticmethod
+    def resolve_riders(_root, _info):
+        return []
+
+    @staticmethod
+    def resolve_staffs(_root, _info):
+        return []
+
+    @staticmethod
+    def resolve_get_active_orders(_root, _info, **kwargs):
+        return ActiveOrdersResultType(total_count=0, orders=[])
+
+    @staticmethod
+    def resolve_get_dashboard_users(_root, _info):
+        return DashboardUsersType(
+            users_count=0,
+            vendors_count=0,
+            restaurants_count=Restaurant.objects.filter(is_active=True).count(),
+            riders_count=0,
+        )
+
+    @staticmethod
+    def resolve_get_dashboard_users_by_year(_root, _info, year=None):
+        return DashboardUsersByYearType(
+            users_count=[0] * 12,
+            vendors_count=[0] * 12,
+            restaurants_count=[0] * 12,
+            riders_count=[0] * 12,
+            percentage_change=DashboardPercentageChangeType(
+                users_percent=0.0,
+                vendors_percent=0.0,
+                restaurants_percent=0.0,
+                riders_percent=0.0,
+            ),
+        )
+
+    @staticmethod
+    def resolve_get_dashboard_orders_by_type(_root, _info):
+        return DashboardOrdersByTypeResult(value=[], label=[])
+
+    @staticmethod
+    def resolve_get_dashboard_sales_by_type(_root, _info):
+        return DashboardSalesByTypeResult(value=[], label=[])
+
+    @staticmethod
+    def resolve_vendors(_root, _info):
+        return []
+
+    @staticmethod
+    def resolve_users(_root, _info):
+        _require_admin(_info)
+        return DemoAccount.objects.filter(
+            role=DemoAccount.Role.CUSTOMER
+        ).order_by("-created_at")
+
+    @staticmethod
+    def resolve_user(_root, _info, id):
+        _require_admin(_info)
+        return DemoAccount.objects.filter(
+            pk=id,
+            role=DemoAccount.Role.CUSTOMER,
+        ).first()
+
+    @staticmethod
+    def resolve_users_paginated(
+        _root,
+        _info,
+        page=1,
+        limit=10,
+        search=None,
+        registration_method=None,
+        status=None,
+    ):
+        _require_admin(_info)
+        queryset = DemoAccount.objects.filter(
+            role=DemoAccount.Role.CUSTOMER
+        ).order_by("-created_at")
+        if search and search.strip():
+            queryset = queryset.filter(
+                Q(name__icontains=search.strip())
+                | Q(identifier__icontains=search.strip())
+                | Q(phone__icontains=search.strip())
+            )
+        if status and status.strip().upper() in {"ACTIVE", "INACTIVE"}:
+            queryset = queryset.filter(
+                is_active=status.strip().upper() == "ACTIVE"
+            )
+
+        page_size = max(1, min(limit or 10, 50))
+        current_page = max(1, page or 1)
+        total_count = queryset.count()
+        total_pages = (total_count + page_size - 1) // page_size
+        start = (current_page - 1) * page_size
+
+        return UsersPaginatedResult(
+            data=list(queryset[start : start + page_size]),
+            total_count=total_count,
+            current_page=current_page,
+            total_pages=total_pages,
+        )
+
+    @staticmethod
+    def resolve_restaurant(_root, _info, id=None, slug=None):
+        queryset = Restaurant.objects.prefetch_related("cuisines")
+        if id is not None and str(id).strip():
+            try:
+                restaurant = queryset.filter(pk=int(id)).first()
+                if restaurant:
+                    return restaurant
+            except (TypeError, ValueError):
+                pass
+            restaurant = queryset.filter(slug=str(id).strip()).first()
+            if restaurant:
+                return restaurant
+        if slug and slug.strip():
+            return queryset.filter(slug=slug.strip()).first()
+        return None
+
+    @staticmethod
+    def resolve_restaurants(_root, _info):
+        return Restaurant.objects.all().prefetch_related("cuisines").order_by("id")
+
+    @staticmethod
+    def resolve_restaurants_paginated(
+        _root,
+        _info,
+        page=1,
+        rows_per_page=10,
+        limit=None,
+        search=None,
+        shop_type=None,
+    ):
+        queryset = Restaurant.objects.all().prefetch_related("cuisines").order_by("id")
+        if shop_type and shop_type.strip():
+            queryset = queryset.filter(shop_type__iexact=shop_type.strip())
+        if search and search.strip():
+            queryset = queryset.filter(name__icontains=search.strip())
+
+        page_size = max(1, min(limit or rows_per_page or 10, 50))
+        current_page = max(1, page or 1)
+        total_count = queryset.count()
+        total_pages = (total_count + page_size - 1) // page_size
+        start = (current_page - 1) * page_size
+
+        return RestaurantsPaginatedResult(
+            data=list(queryset[start : start + page_size]),
+            total_count=total_count,
+            current_page=current_page,
+            total_pages=total_pages,
+        )
+
+    @staticmethod
+    def resolve_reviews_by_restaurant(
+        _root, _info, restaurant=None, restaurant_id=None, slug=None
+    ):
+        target = restaurant or restaurant_id or slug
+        rating_value = 0.0
+        if target:
+            found = None
+            try:
+                found = Restaurant.objects.filter(pk=int(target)).first()
+            except (TypeError, ValueError):
+                found = Restaurant.objects.filter(slug=str(target).strip()).first()
+            if found:
+                rating_value = float(getattr(found, "review_average", 0.0) or 0.0)
+
+        return ReviewsByRestaurantResultType(
+            reviews=[],
+            ratings=rating_value,
+            total=0,
+            total_count=0,
+        )
+
+    @staticmethod
+    def resolve_coupons(_root, _info):
+        return []
+
+    @staticmethod
+    def resolve_tips(_root, _info):
+        return TipStubType(
+            id="1",
+            tip_variations=[1.0, 2.0, 3.0],
+            enabled=True,
+        )
+
+    @staticmethod
+    def resolve_get_all_users_drop_down_search(_root, _info, **kwargs):
+        return []
+
+    @staticmethod
+    def resolve_get_all_credits_records(_root, _info, **kwargs):
+        return []
+
+    @staticmethod
+    def resolve_audit_logs(_root, _info, **kwargs):
+        return AuditLogsResultType(
+            audit_logs=[],
+            total_count=0,
+            current_page=1,
+            total_pages=0,
+        )
+
+    @staticmethod
+    def resolve_transaction_history(_root, _info, **kwargs):
+        return TransactionHistoryResultType(
+            data=[],
+            pagination=_empty_pagination_meta(),
+            total_count=0,
+            current_page=1,
+            total_pages=0,
+        )
+
+    @staticmethod
+    def resolve_withdraw_requests(_root, _info, **kwargs):
+        return WithdrawRequestsResultType(
+            success=True,
+            message="OK",
+            data=[],
+            pagination=_empty_pagination_meta(),
+            total_count=0,
+            current_page=1,
+            total_pages=0,
+        )
+
+    @staticmethod
+    def resolve_earnings(_root, _info, **kwargs):
+        return EarningsResultType(
+            success=True,
+            message="OK",
+            data=[],
+            pagination=_empty_pagination_meta(),
+            total_count=0,
+            current_page=1,
+            total_pages=0,
+        )
+
+    @staticmethod
+    def resolve_get_all_subscription_plans(_root, _info):
+        return SubscriptionPlansResultType(plans=[])
+
+    @staticmethod
+    def resolve_get_ticket_users(_root, _info, **kwargs):
+        return TicketUsersResultType(
+            users=[],
+            data=[],
+            docs_count=0,
+            total_count=0,
+            current_page=1,
+            total_pages=0,
+        )
+
+    @staticmethod
+    def resolve_get_single_user_support_tickets(
+        _root, _info, input=None, user_id=None, page=1, limit=10
+    ):
+        current_page = max(1, (input or {}).get("page") or page or 1)
+        return SingleUserSupportTicketsResultType(
+            tickets=[],
+            data=[],
+            total_count=0,
+            current_page=current_page,
+            total_pages=0,
+        )

@@ -1,0 +1,250 @@
+from django.db import models
+
+
+class Category(models.Model):
+    restaurant = models.ForeignKey(
+        "Restaurant",
+        related_name="categories",
+        null=True,
+        blank=True,
+        on_delete=models.CASCADE,
+    )
+    name = models.CharField(max_length=120)
+    slug = models.SlugField(max_length=120)
+    description = models.TextField(blank=True)
+    icon = models.URLField(blank=True)
+    image = models.URLField(blank=True)
+    view_type = models.CharField(max_length=32, default="GRID")
+    sort_order = models.PositiveIntegerField(default=0)
+    is_active = models.BooleanField(default=True)
+
+    class Meta:
+        ordering = ["sort_order", "name"]
+        verbose_name_plural = "categories"
+        constraints = [
+            models.UniqueConstraint(
+                fields=["restaurant", "slug"],
+                name="catalog_unique_category_slug_per_restaurant",
+            )
+        ]
+
+    def __str__(self):
+        return self.name
+
+
+class Cuisine(models.Model):
+    class ShopType(models.TextChoices):
+        RESTAURANT = "restaurant", "Restaurant"
+        GROCERY = "grocery", "Grocery"
+
+    name = models.CharField(max_length=120)
+    slug = models.SlugField(max_length=120, unique=True)
+    description = models.TextField(blank=True)
+    image = models.URLField(blank=True)
+    shop_type = models.CharField(
+        max_length=24, choices=ShopType.choices, default=ShopType.RESTAURANT
+    )
+
+    class Meta:
+        ordering = ["name"]
+
+    def __str__(self):
+        return self.name
+
+
+class ShopType(models.Model):
+    name = models.CharField(max_length=80)
+    slug = models.SlugField(max_length=80, unique=True)
+    image = models.URLField(blank=True)
+    sort_order = models.PositiveIntegerField(default=0)
+    is_active = models.BooleanField(default=True)
+
+    class Meta:
+        ordering = ["sort_order", "name"]
+
+    def __str__(self):
+        return self.name
+
+
+class DeliveryZone(models.Model):
+    title = models.CharField(max_length=120)
+    description = models.TextField(blank=True)
+    location = models.JSONField(default=dict, blank=True)
+    is_active = models.BooleanField(default=True)
+
+    class Meta:
+        ordering = ["title"]
+
+    def __str__(self):
+        return self.title
+
+
+class Restaurant(models.Model):
+    class ShopType(models.TextChoices):
+        RESTAURANT = "restaurant", "Restaurant"
+        GROCERY = "grocery", "Grocery"
+
+    name = models.CharField(max_length=160)
+    slug = models.SlugField(max_length=180, unique=True)
+    image = models.URLField(blank=True)
+    logo = models.URLField(blank=True)
+    shop_type = models.CharField(
+        max_length=24, choices=ShopType.choices, default=ShopType.RESTAURANT
+    )
+    address = models.CharField(max_length=255, blank=True)
+    location = models.JSONField(default=dict, blank=True)
+    delivery_time = models.PositiveSmallIntegerField(default=30)
+    minimum_order = models.DecimalField(max_digits=10, decimal_places=2, default=0)
+    rating = models.DecimalField(max_digits=3, decimal_places=2, default=0)
+    review_average = models.DecimalField(max_digits=3, decimal_places=2, default=0)
+    review_count = models.PositiveIntegerField(default=0)
+    commission_rate = models.DecimalField(max_digits=5, decimal_places=2, default=0)
+    tax = models.DecimalField(max_digits=5, decimal_places=2, default=0)
+    order_count = models.PositiveIntegerField(default=0)
+    order_id = models.PositiveIntegerField(default=1000)
+    order_prefix = models.CharField(max_length=12, blank=True)
+    cuisines = models.ManyToManyField(Cuisine, related_name="restaurants", blank=True)
+    opening_times = models.JSONField(default=list, blank=True)
+    is_active = models.BooleanField(default=True)
+    is_available = models.BooleanField(default=True)
+    free_delivery = models.BooleanField(default=False)
+    accept_vouchers = models.BooleanField(default=False)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["name"]
+
+    def __str__(self):
+        return self.name
+
+
+class Product(models.Model):
+    category = models.ForeignKey(
+        Category, related_name="products", on_delete=models.PROTECT
+    )
+    title = models.CharField(max_length=160)
+    slug = models.SlugField(max_length=180, unique=True)
+    description = models.TextField(blank=True)
+    image = models.URLField(blank=True)
+    is_out_of_stock = models.BooleanField(default=False)
+    sort_order = models.PositiveIntegerField(default=0)
+    is_active = models.BooleanField(default=True)
+
+    class Meta:
+        ordering = ["sort_order", "title"]
+
+    def __str__(self):
+        return self.title
+
+
+class ProductVariation(models.Model):
+    product = models.ForeignKey(
+        Product, related_name="variations", on_delete=models.CASCADE
+    )
+    title = models.CharField(max_length=120)
+    price = models.DecimalField(max_digits=10, decimal_places=2)
+    is_out_of_stock = models.BooleanField(default=False)
+    sort_order = models.PositiveIntegerField(default=0)
+    is_active = models.BooleanField(default=True)
+
+    class Meta:
+        ordering = ["sort_order", "id"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["product", "title"], name="catalog_unique_variation_title"
+            )
+        ]
+
+    def __str__(self):
+        return f"{self.product}: {self.title}"
+
+
+class ProductDeal(models.Model):
+    class Section(models.TextChoices):
+        LIMITED_TIME = "LIMITED_TIME", "Limited time"
+        WEEKLY = "WEEKLY", "Weekly"
+        NEW_OFFERS = "NEW_OFFERS", "New offers"
+
+    class DiscountType(models.TextChoices):
+        PERCENTAGE = "PERCENTAGE", "Percentage"
+        FIXED = "FIXED", "Fixed amount"
+
+    variation = models.OneToOneField(
+        ProductVariation, related_name="deal", on_delete=models.CASCADE
+    )
+    title = models.CharField(max_length=120, blank=True)
+    section = models.CharField(max_length=20, choices=Section.choices)
+    discount_type = models.CharField(
+        max_length=16,
+        choices=DiscountType.choices,
+        default=DiscountType.PERCENTAGE,
+    )
+    discount_value = models.DecimalField(max_digits=8, decimal_places=2)
+    is_active = models.BooleanField(default=True)
+
+    def __str__(self):
+        return self.title or f"{self.variation} deal"
+
+
+class Banner(models.Model):
+    title = models.CharField(max_length=160, blank=True)
+    description = models.TextField(blank=True)
+    action = models.CharField(max_length=64, blank=True)
+    screen = models.CharField(max_length=64, blank=True)
+    file = models.URLField(blank=True)
+    parameters = models.JSONField(default=dict, blank=True)
+    button_text = models.CharField(max_length=80, blank=True)
+    slug = models.SlugField(max_length=180, blank=True)
+    shop_type = models.CharField(max_length=24, blank=True)
+    sort_order = models.PositiveIntegerField(default=0)
+    is_active = models.BooleanField(default=True)
+
+    class Meta:
+        ordering = ["sort_order", "id"]
+
+    def __str__(self):
+        return self.title or f"Banner {self.pk}"
+
+
+class StoreConfiguration(models.Model):
+    id = models.PositiveSmallIntegerField(primary_key=True, default=1, editable=False)
+    catalog_version = models.CharField(max_length=32, default="1")
+    currency = models.CharField(max_length=8, default="USD")
+    currency_symbol = models.CharField(max_length=8, default="$")
+    delivery_rate = models.DecimalField(max_digits=10, decimal_places=2, default=0)
+    twilio_enabled = models.BooleanField(default=False)
+    publishable_key = models.CharField(max_length=255, blank=True)
+    web_client_id = models.CharField(max_length=255, blank=True)
+    web_amplitude_api_key = models.CharField(max_length=255, blank=True)
+    google_map_libraries = models.CharField(
+        max_length=255, default="places,drawing,geometry"
+    )
+    google_color = models.CharField(max_length=32, default="#75D04B")
+    web_sentry_url = models.URLField(blank=True)
+    client_id = models.CharField(max_length=255, blank=True)
+    app_amplitude_api_key = models.CharField(max_length=255, blank=True)
+    customer_app_sentry_url = models.URLField(blank=True)
+    firebase_key = models.CharField(max_length=255, blank=True)
+    firebase_vapid_key = models.CharField(max_length=255, blank=True)
+    auth_domain = models.CharField(max_length=255, blank=True)
+    project_id = models.CharField(max_length=255, blank=True)
+    storage_bucket = models.CharField(max_length=255, blank=True)
+    msg_sender_id = models.CharField(max_length=255, blank=True)
+    app_id = models.CharField(max_length=255, blank=True)
+    measurement_id = models.CharField(max_length=255, blank=True)
+    terms_and_conditions = models.TextField(blank=True)
+    privacy_policy = models.TextField(blank=True)
+    skip_mobile_verification = models.BooleanField(default=True)
+    skip_email_verification = models.BooleanField(default=True)
+    cost_type = models.CharField(max_length=32, default="perKM")
+
+    class Meta:
+        verbose_name = "store configuration"
+        verbose_name_plural = "store configuration"
+
+    def save(self, *args, **kwargs):
+        self.pk = 1
+        super().save(*args, **kwargs)
+
+    def __str__(self):
+        return "Single-vendor configuration"
