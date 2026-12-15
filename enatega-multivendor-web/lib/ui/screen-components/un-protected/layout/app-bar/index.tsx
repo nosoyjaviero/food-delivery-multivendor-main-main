@@ -88,10 +88,7 @@ const AppTopbar = ({ handleModalToggle }: IAppBarProps) => {
   const currentLocale = useLocale();
   const { isSingleVendor, mode } = useAppMode();
   const pathname = usePathname();
-  const isMarketplaceLanding = isMarketplaceLandingPath(
-    pathname,
-    isSingleVendor,
-  );
+  const isMarketplaceLanding = isMarketplaceLandingPath(pathname);
   const showHeaderSearch = !isMarketplaceLanding && !isSingleVendor;
 
   // REf

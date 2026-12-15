@@ -484,6 +484,23 @@ class MultiVendorDiscoveryTests(GraphQLTestCase):
             ],
         )
         cls.restaurant.cuisines.add(cuisine)
+        cls.category = Category.objects.create(
+            restaurant=cls.restaurant,
+            name="Burgers",
+            slug="burgers",
+        )
+        cls.product = Product.objects.create(
+            category=cls.category,
+            title="Classic Burger",
+            slug="classic-burger",
+            description="A house favorite.",
+            image="https://example.com/burger.png",
+        )
+        ProductVariation.objects.create(
+            product=cls.product,
+            title="Regular",
+            price="9.50",
+        )
         ShopType.objects.create(name="Restaurants", slug="restaurant")
         cls.zone = DeliveryZone.objects.create(
             title="Central",
@@ -552,6 +569,38 @@ class MultiVendorDiscoveryTests(GraphQLTestCase):
             data["nearByRestaurantsCuisines"][0]["shopType"], "restaurant"
         )
         self.assertEqual(data["fetchAllShopTypes"]["data"][0]["slug"], "restaurant")
+
+    def test_restaurant_detail_returns_categories_with_menu_products(self):
+        response = self.query(
+            """
+            query RestaurantMenu($id: ID!) {
+              restaurant(id: $id) {
+                _id
+                categories {
+                  _id
+                  title
+                  foods {
+                    _id
+                    title
+                    description
+                    image
+                    variations { _id title price }
+                  }
+                }
+              }
+            }
+            """,
+            variables={"id": str(self.restaurant.id)},
+        )
+
+        self.assertResponseNoErrors(response)
+        categories = response.json()["data"]["restaurant"]["categories"]
+        self.assertEqual(categories[0]["title"], "Burgers")
+        self.assertEqual(categories[0]["foods"][0]["title"], "Classic Burger")
+        self.assertEqual(
+            categories[0]["foods"][0]["variations"][0]["price"],
+            9.5,
+        )
 
     def test_zones_query_returns_delivery_zone_geometry(self):
         response = self.query(

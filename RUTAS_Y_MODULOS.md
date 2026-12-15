@@ -63,7 +63,8 @@ contenido informativo.
 
 | Ruta | Abrir en navegador | Pantalla / módulo |
 | --- | --- | --- |
-| `/` | [http://localhost:3000/](http://localhost:3000/) | Inicio |
+| `/` | [http://localhost:3000/](http://localhost:3000/) | Tienda y descubrimiento de comercios (inicio multivendedor) |
+| `/welcome` | [http://localhost:3000/welcome](http://localhost:3000/welcome) | Portada informativa de Enatega |
 | `/about` | [http://localhost:3000/about](http://localhost:3000/about) | Acerca de Enatega |
 | `/browse` | [http://localhost:3000/browse](http://localhost:3000/browse) | Explorar categorías y productos |
 | `/category/[slug]` | [http://localhost:3000/category/1](http://localhost:3000/category/1) | Categoría |

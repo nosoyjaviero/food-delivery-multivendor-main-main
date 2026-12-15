@@ -3,10 +3,14 @@
 import { NextIntlClientProvider } from 'next-intl';
 import React from 'react';
 
+type IntlMessages = {
+  [key: string]: string | IntlMessages;
+};
+
 interface AdminIntlProviderProps {
   children: React.ReactNode;
   locale: string;
-  messages: Record<string, string>;
+  messages: IntlMessages;
 }
 
 export default function AdminIntlProvider({
@@ -16,14 +20,15 @@ export default function AdminIntlProvider({
 }: AdminIntlProviderProps) {
   // Normaliza las llaves quitando puntos para evitar INVALID_KEY
   const sanitizedMessages = React.useMemo(() => {
-    const clean: Record<string, string> = {};
-    if (messages) {
-      Object.entries(messages).forEach(([key, value]) => {
-        const safeKey = key.replace(/\./g, '_');
-        clean[safeKey] = value;
-      });
-    }
-    return clean;
+    const sanitize = (entries: IntlMessages): IntlMessages =>
+      Object.fromEntries(
+        Object.entries(entries).map(([key, value]) => [
+          key.replace(/\./g, '_'),
+          typeof value === 'string' ? value : sanitize(value),
+        ])
+      );
+
+    return sanitize(messages);
   }, [messages]);
 
   return (

@@ -9,11 +9,11 @@ import {
 } from "./landing-state";
 
 describe("Quiet Orbit landing state", () => {
-  it("limits the simplified shell to the multi-vendor root route", () => {
-    expect(isMarketplaceLandingPath("/", false)).toBe(true);
-    expect(isMarketplaceLandingPath("/", true)).toBe(false);
-    expect(isMarketplaceLandingPath("/discovery", false)).toBe(false);
-    expect(isMarketplaceLandingPath("/product/123", false)).toBe(false);
+  it("keeps the storefront as the default route and the marketing page at /welcome", () => {
+    expect(isMarketplaceLandingPath("/")).toBe(false);
+    expect(isMarketplaceLandingPath("/welcome")).toBe(true);
+    expect(isMarketplaceLandingPath("/discovery")).toBe(false);
+    expect(isMarketplaceLandingPath("/product/123")).toBe(false);
   });
 
   it("maps scroll progress to the three approved journey stages", () => {

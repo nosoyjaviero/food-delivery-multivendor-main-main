@@ -287,10 +287,18 @@ class OpeningTimeType(graphene.ObjectType):
 class RestaurantCategoryPreviewType(graphene.ObjectType):
     id = graphene.ID(name="_id")
     title = graphene.String()
+    foods = graphene.List(ProductType)
 
     @staticmethod
     def resolve_title(parent, _info):
         return parent.name
+
+    @staticmethod
+    def resolve_foods(parent, _info):
+        products = getattr(parent, "active_products", None)
+        if products is None:
+            products = _product_queryset().filter(category=parent)
+        return products
 
 
 class RestaurantPreviewType(graphene.ObjectType):
@@ -324,7 +332,15 @@ class RestaurantPreviewType(graphene.ObjectType):
 
     @staticmethod
     def resolve_categories(parent, _info):
-        return parent.categories.filter(is_active=True).order_by("sort_order", "name")
+        return parent.categories.filter(is_active=True).order_by(
+            "sort_order", "name"
+        ).prefetch_related(
+            Prefetch(
+                "products",
+                queryset=_product_queryset(),
+                to_attr="active_products",
+            )
+        )
 
     @staticmethod
     def resolve_opening_times(parent, _info):

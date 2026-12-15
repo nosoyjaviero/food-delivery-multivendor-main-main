@@ -304,22 +304,30 @@ export default function StoreDetailsScreen() {
   ]);
 
   const menuItems = useMemo(() => {
-    const baseItems =
-      categoriesSubCategoriesList?.fetchCategoryDetailsByStoreId?.map(
-        (item: ICategoryDetailsResponse) => ({
-          id: item.id,
-          label: item.label,
-          url: item.url,
+    const restaurantCategories = data?.restaurant?.categories ?? [];
+    const baseItems = restaurantCategories.length
+      ? restaurantCategories.map((category: ICategory) => ({
+          id: category._id,
+          label: category.title,
+          url: `#${toSlug(category.title)}`,
           template: parentItemRenderer,
-          items:
-            item.items?.map((subItem) => ({
-              id: subItem.id,
-              label: subItem.label,
-              url: subItem.url,
-              template: itemRenderer,
-            })) || [],
-        })
-      ) || [];
+          items: [],
+        }))
+      : categoriesSubCategoriesList?.fetchCategoryDetailsByStoreId?.map(
+          (item: ICategoryDetailsResponse) => ({
+            id: item.id,
+            label: item.label,
+            url: item.url,
+            template: parentItemRenderer,
+            items:
+              item.items?.map((subItem) => ({
+                id: subItem.id,
+                label: subItem.label,
+                url: subItem.url,
+                template: itemRenderer,
+              })) || [],
+          })
+        ) || [];
 
     const popularItems = popularSubCategoriesList?.popularItems || [];
 
@@ -366,6 +374,7 @@ export default function StoreDetailsScreen() {
 
     return baseItems;
   }, [
+    data?.restaurant?.categories,
     categoriesSubCategoriesList?.fetchCategoryDetailsByStoreId,
     popularSubCategoriesList?.popularItems,
     deals,

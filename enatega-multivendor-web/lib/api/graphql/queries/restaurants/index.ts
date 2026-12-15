@@ -166,6 +166,24 @@ export const GET_RESTAURANT_BY_ID_SLUG = gql`
           endTime
         }
       }
+      categories {
+        _id
+        title
+        foods {
+          _id
+          title
+          description
+          image
+          isOutOfStock
+          variations {
+            _id
+            title
+            price
+            discounted
+            isOutOfStock
+          }
+        }
+      }
     }
   }
 `;

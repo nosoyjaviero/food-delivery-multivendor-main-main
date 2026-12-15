@@ -1,7 +1,7 @@
 import { DataTablePageEvent, DataTableRowClickEvent } from 'primereact/datatable';
 import React, { useMemo, useState, useEffect } from 'react';
 import Table from '@/lib/ui/useable-components/table';
-import ORDER_SUPER_ADMIN_COLUMNS from '@/lib/ui/useable-components/table/columns/order-superadmin-columns';
+import { ORDER_SUPER_ADMIN_COLUMNS } from '@/lib/ui/useable-components/table/columns/order-superadmin-columns';
 
 import OrderTableSkeleton from '@/lib/ui/useable-components/custom-skeletons/orders.vendor.row.skeleton';
 import { IExtendedOrder, IOrder } from '@/lib/utils/interfaces';
@@ -51,7 +51,7 @@ export default function OrderTable({
   const displayData: TOrderRowData[] = useMemo(() => {
     if (loading && isInitialLoad) {
       return OrderTableSkeleton({ rowCount: 10 }).map(
-        (row: any, index: number) => ({
+        (row, index) => ({
           ...row,
           _id: row?._id ?? `skeleton-row-${index}`,
         })
