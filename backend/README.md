@@ -3,8 +3,10 @@
 Este backend Django ofrece GraphQL para autenticación de desarrollo, el inicio
 multivendedor y el primer módulo del modo single-vendor: configuración pública,
 restaurantes, cuisines, tipos de tienda, zonas de reparto, categorías, productos,
-variaciones, ofertas y banners. El carrito, pedidos, pagos y otras operaciones
-se irán incorporando por etapas.
+variaciones, ofertas y banners. En single-vendor también guarda el carrito de
+cada cliente, calcula el checkout y registra pedidos en efectivo para consultar
+el historial. Los pagos en línea, cupones, complementos de productos, horarios
+programados y la creación/gestión de tickets todavía requieren integración.
 
 ## Requisitos
 
@@ -83,8 +85,11 @@ por la IP LAN de tu PC en su `.env.local` y agrega esa IP a
 `DJANGO_ALLOWED_HOSTS` en `backend/.env`; el teléfono no puede acceder al
 `localhost` del PC. La API local entrega el token público que los clientes
 solicitan antes de autenticar. El inicio de ambos modos ya responde con datos
-demo. Las consultas de detalle, búsqueda, carrito, favoritos, checkout,
-pedidos y pagos aún están pendientes.
+demo. En single-vendor, el carrito y los pedidos COD se guardan en la base de
+datos. No hay horarios programados configurados, por lo que `getScheduleByDay`
+devuelve una lista vacía y el checkout ofrece únicamente "lo antes posible".
+Búsqueda, favoritos, cupones, pagos en línea y tickets completos siguen
+pendientes.
 
 ## Comprobaciones
 

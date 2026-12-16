@@ -1,8 +1,13 @@
 from math import asin, cos, radians, sin, sqrt
+from datetime import timedelta
+from decimal import Decimal, ROUND_HALF_UP
 
 import graphene
 from django.conf import settings
+from django.core import signing
+from django.db import transaction
 from django.db.models import Count, Prefetch, Q
+from django.utils import timezone
 from graphene.types.generic import GenericScalar
 from graphql import GraphQLError
 
@@ -16,6 +21,8 @@ from .models import (
     ProductDeal,
     ProductVariation,
     Restaurant,
+    SingleVendorCart,
+    SingleVendorOrder,
     ShopType as StoreShopType,
     StoreConfiguration,
 )
@@ -86,6 +93,45 @@ class SingleUserSupportTicketsInput(graphene.InputObjectType):
     page = graphene.Int()
     limit = graphene.Int()
     search = graphene.String()
+
+
+class CartAddonInput(graphene.InputObjectType):
+    id = graphene.ID(name="_id")
+    options = graphene.List(graphene.ID)
+
+
+class CartVariationInput(graphene.InputObjectType):
+    id = graphene.ID(name="_id", required=True)
+    addons = graphene.List(CartAddonInput)
+    count = graphene.Int(required=True)
+
+
+class CartFoodInput(graphene.InputObjectType):
+    id = graphene.ID(name="_id", required=True)
+    category_id = graphene.ID(name="categoryId")
+    variation = graphene.InputField(CartVariationInput, required=True)
+
+
+class CartInput(graphene.InputObjectType):
+    food = graphene.List(CartFoodInput, required=True)
+
+
+class UpdateCartCountInput(graphene.InputObjectType):
+    variation_id = graphene.ID(name="variation_id", required=True)
+    food_id = graphene.ID(name="foodId", required=True)
+    category_id = graphene.ID(name="categoryId")
+    variation = graphene.ID(name="variationId", required=True)
+    action = graphene.String(required=True)
+    count = graphene.Int(required=True)
+
+
+class ScheduleDataInput(graphene.InputObjectType):
+    class Meta:
+        name = "ScheduleData"
+
+    is_scheduled = graphene.Boolean(name="isScheduled")
+    day_id = graphene.ID(name="dayId")
+    schedule_time_id = graphene.ID(name="scheduleTimeId")
 
 
 class PaginationMetaType(graphene.ObjectType):
@@ -419,6 +465,155 @@ class SingleVendorDiscoveryType(graphene.ObjectType):
     deals = graphene.Field(DealsType)
 
 
+class CartAddonType(graphene.ObjectType):
+    id = graphene.ID(name="_id")
+    addon_id = graphene.ID(name="addonId")
+    option_id = graphene.ID(name="optionId")
+    title = graphene.String()
+    price = graphene.Float()
+
+
+class CartDealInfoType(graphene.ObjectType):
+    deal_id = graphene.ID(name="dealId")
+    deal_title = graphene.String(name="dealTitle")
+    discount_value = graphene.Float(name="discountValue")
+    discount_type = graphene.String(name="discountType")
+
+
+class CartVariationType(graphene.ObjectType):
+    id = graphene.ID(name="_id")
+    variation_id = graphene.ID(name="variationId")
+    variation_title = graphene.String(name="variationTitle")
+    unit_price = graphene.Float(name="unitPrice")
+    quantity = graphene.Int()
+    addons = graphene.List(CartAddonType)
+    addons_total = graphene.Float(name="addonsTotal")
+    actual_unit_price = graphene.Float(name="actualUnitPrice")
+    discounted_unit_price = graphene.Float(name="discountedUnitPrice")
+    actual_item_total = graphene.Float(name="actualItemTotal")
+    discounted_item_total = graphene.Float(name="discountedItemTotal")
+    item_total = graphene.Float(name="itemTotal")
+    deal_id = graphene.ID(name="dealId")
+    deal_info = graphene.Field(CartDealInfoType, name="dealInfo")
+
+
+class CartFoodType(graphene.ObjectType):
+    category_id = graphene.ID(name="categoryId")
+    food_id = graphene.ID(name="foodId")
+    food_title = graphene.String(name="foodTitle")
+    food_image = graphene.String(name="foodImage")
+    variations = graphene.List(CartVariationType)
+    actual_food_total = graphene.Float(name="actualFoodTotal")
+    discounted_food_total = graphene.Float(name="discountedFoodTotal")
+    food_total = graphene.Float(name="foodTotal")
+
+
+class CartResultType(graphene.ObjectType):
+    success = graphene.Boolean()
+    message = graphene.String()
+    actual_grand_total = graphene.Float(name="actualGrandTotal")
+    discounted_grand_total = graphene.Float(name="discountedGrandTotal")
+    total_discount = graphene.Float(name="totalDiscount")
+    has_deals = graphene.Boolean(name="hasDeals")
+    is_below_minimum_order = graphene.Boolean(name="isBelowMinimumOrder")
+    low_order_fees = graphene.Float(name="lowOrderFees")
+    max_order_amount = graphene.Float(name="maxOrderAmount")
+    min_order_amount = graphene.Float(name="minOrderAmount")
+    cart_id = graphene.ID(name="cartId")
+    foods = graphene.List(CartFoodType)
+
+
+class UpdateCartCountResultType(graphene.ObjectType):
+    success = graphene.Boolean()
+    message = graphene.String()
+    quantity = graphene.Int()
+    item_total = graphene.Float(name="itemTotal")
+    food_total = graphene.Float(name="foodTotal")
+    grand_total = graphene.Float(name="grandTotal")
+    is_below_minimum_order = graphene.Boolean(name="isBelowMinimumOrder")
+
+
+class CartMutationResultType(graphene.ObjectType):
+    success = graphene.Boolean()
+    message = graphene.String()
+
+
+class CheckoutAddonType(graphene.ObjectType):
+    id = graphene.ID()
+    title = graphene.String()
+    price = graphene.Float()
+    addon_id = graphene.ID(name="addonId")
+
+
+class CheckoutItemType(graphene.ObjectType):
+    food_id = graphene.ID(name="foodId")
+    food_title = graphene.String(name="foodTitle")
+    category_id = graphene.ID(name="categoryId")
+    variation_id = graphene.ID(name="variationId")
+    variation_title = graphene.String(name="variationTitle")
+    quantity = graphene.Int()
+    unit_price = graphene.Float(name="unitPrice")
+    addons = graphene.List(CheckoutAddonType)
+    addons_total = graphene.Float(name="addonsTotal")
+    item_total = graphene.Float(name="itemTotal")
+
+
+class CheckoutDiscountDetailsType(graphene.ObjectType):
+    deal_discount = graphene.Float(name="dealDiscount")
+
+
+class CheckoutQuoteType(graphene.ObjectType):
+    success = graphene.Boolean()
+    message = graphene.String()
+    cart_id = graphene.ID(name="cartId")
+    subtotal = graphene.Float()
+    delivery_charges = graphene.Float(name="deliveryCharges")
+    original_delivery_charges = graphene.Float(name="originalDeliveryCharges")
+    delivery_discount = graphene.Float(name="deliveryDiscount")
+    service_fee = graphene.Float(name="serviceFee")
+    minimum_order_fee = graphene.Float(name="minimumOrderFee")
+    tax_amount = graphene.Float(name="taxAmount")
+    tax_percentage = graphene.Float(name="taxPercentage")
+    grand_total = graphene.Float(name="grandTotal")
+    total_discount = graphene.Float(name="totalDiscount")
+    discount_details = graphene.Field(
+        CheckoutDiscountDetailsType, name="discountDetails"
+    )
+    has_active_subscription = graphene.Boolean(name="hasActiveSubscription")
+    free_deliveries_remaining = graphene.Int(name="freeDeliveriesRemaining")
+    minimum_order_amount = graphene.Float(name="minimumOrderAmount")
+    is_below_minimum_order = graphene.Boolean(name="isBelowMinimumOrder")
+    is_below_maximum_order = graphene.Boolean(name="isBelowMaximumOrder")
+    coupon_discount_amount = graphene.Float(name="couponDiscountAmount")
+    coupon_applied = graphene.Boolean(name="couponApplied")
+    priority_delivery_fees = graphene.Float(name="priorityDeliveryFees")
+    credits_used = graphene.Float(name="creditsUsed")
+    maximum_order_amount = graphene.Float(name="maximumOrderAmount")
+    checkout_quote_id = graphene.String(name="checkoutQuoteId")
+    checkout_quote_expires_at = graphene.DateTime(name="checkoutQuoteExpiresAt")
+    cart_revision = graphene.Int(name="cartRevision")
+    items = graphene.List(CheckoutItemType)
+
+
+class ScheduleTimeType(graphene.ObjectType):
+    id = graphene.ID()
+    start_time = graphene.String(name="startTime")
+    end_time = graphene.String(name="endTime")
+    max_order = graphene.Int(name="maxOrder")
+
+
+class ScheduleTimingType(graphene.ObjectType):
+    id = graphene.ID()
+    times = graphene.List(ScheduleTimeType)
+
+
+class ScheduleDayType(graphene.ObjectType):
+    date = graphene.String()
+    day = graphene.String()
+    day_id = graphene.ID(name="dayId")
+    timings = graphene.List(ScheduleTimingType)
+
+
 class PublicConfigurationType(graphene.ObjectType):
     id = graphene.ID(name="_id")
     currency = graphene.String()
@@ -749,12 +944,16 @@ class OrderStubType(graphene.ObjectType):
     id = graphene.ID(name="_id")
     order_id = graphene.String(name="orderId")
     order_status = graphene.String(name="orderStatus")
+    order_state = graphene.String(name="orderState")
     status = graphene.String()
     payment_method = graphene.String(name="paymentMethod")
     payment_status = graphene.String(name="paymentStatus")
     order_amount = graphene.Float(name="orderAmount")
     paid_amount = graphene.Float(name="paidAmount")
     delivery_charges = graphene.Float(name="deliveryCharges")
+    order_date = graphene.String(name="orderDate")
+    expected_time = graphene.String(name="expectedTime")
+    delivered_at = graphene.String(name="deliveredAt")
     tipping = graphene.Float()
     taxation_amount = graphene.Float(name="taxationAmount")
     created_at = graphene.String(name="createdAt")
@@ -777,6 +976,12 @@ class OrderStubType(graphene.ObjectType):
     items = graphene.List(OrderItemStubType)
     user = graphene.Field(OrderUserStubType)
     rider = graphene.Field(OrderRiderStubType)
+
+
+class RecentActiveOrderType(graphene.ObjectType):
+    success = graphene.Boolean()
+    message = graphene.String()
+    raw_order = graphene.Field(OrderStubType, name="rawOrder")
 
 
 class ActiveOrdersResultType(graphene.ObjectType):
@@ -814,6 +1019,9 @@ class SupportTicketType(graphene.ObjectType):
     title = graphene.String()
     subject = graphene.String()
     description = graphene.String()
+    category = graphene.String()
+    order_id = graphene.String(name="orderId")
+    other_details = graphene.String(name="otherDetails")
     status = graphene.String()
     priority = graphene.String()
     created_at = graphene.String(name="createdAt")
@@ -826,6 +1034,7 @@ class SingleUserSupportTicketsResultType(graphene.ObjectType):
     tickets = graphene.List(SupportTicketType)
     data = graphene.List(SupportTicketType)
     total_count = graphene.Int(name="totalCount")
+    docs_count = graphene.Int(name="docsCount")
     current_page = graphene.Int(name="currentPage")
     total_pages = graphene.Int(name="totalPages")
 
@@ -1209,6 +1418,452 @@ def _require_admin(info):
     return account
 
 
+def _single_vendor_customer(info):
+    from accounts.schema import _account_from_request
+
+    account = _account_from_request(info.context)
+    if not account or account.role != DemoAccount.Role.CUSTOMER:
+        raise GraphQLError(
+            "Customer authentication required",
+            extensions={"code": "UNAUTHENTICATED"},
+        )
+    if account.mode != DemoAccount.Mode.SINGLE:
+        raise GraphQLError(
+            "This operation is only available in single-vendor mode.",
+            extensions={"code": "FORBIDDEN"},
+        )
+    return account
+
+
+def _cart_for_customer(account):
+    cart, _ = SingleVendorCart.objects.get_or_create(customer=account)
+    return cart
+
+
+def _amount(value):
+    return float(value.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
+
+
+def _single_vendor_cart_data(account):
+    cart = _cart_for_customer(account)
+    grouped_foods = {}
+    actual_total = Decimal("0.00")
+    discounted_total = Decimal("0.00")
+    has_deals = False
+
+    for item in cart.items:
+        try:
+            product_id = int(item["productId"])
+            variation_id = int(item["variationId"])
+            quantity = int(item["quantity"])
+        except (KeyError, TypeError, ValueError) as error:
+            raise GraphQLError(
+                "The saved cart contains an invalid item.",
+                extensions={"code": "INVALID_CART"},
+            ) from error
+        if quantity < 1:
+            raise GraphQLError(
+                "Cart item quantities must be positive.",
+                extensions={"code": "INVALID_CART"},
+            )
+
+        variation = (
+            ProductVariation.objects.filter(
+                pk=variation_id,
+                product_id=product_id,
+                is_active=True,
+                product__is_active=True,
+            )
+            .select_related("product", "product__category")
+            .first()
+        )
+        if variation is None or variation.is_out_of_stock or variation.product.is_out_of_stock:
+            raise GraphQLError(
+                "A cart item is no longer available.",
+                extensions={"code": "ITEM_UNAVAILABLE"},
+            )
+
+        deal = getattr(variation, "deal", None)
+        if deal and deal.is_active:
+            has_deals = True
+            if deal.discount_type == ProductDeal.DiscountType.PERCENTAGE:
+                discount = variation.price * deal.discount_value / Decimal("100")
+            else:
+                discount = deal.discount_value
+            discounted_unit_price = max(
+                Decimal("0.00"), variation.price - discount
+            )
+        else:
+            deal = None
+            discounted_unit_price = variation.price
+
+        actual_item_total = variation.price * quantity
+        discounted_item_total = discounted_unit_price * quantity
+        actual_total += actual_item_total
+        discounted_total += discounted_item_total
+
+        food = grouped_foods.setdefault(
+            product_id,
+            {
+                "category_id": str(variation.product.category_id),
+                "food_id": str(product_id),
+                "food_title": variation.product.title,
+                "food_image": variation.product.image,
+                "variations": [],
+                "actual_food_total": Decimal("0.00"),
+                "discounted_food_total": Decimal("0.00"),
+                "food_total": Decimal("0.00"),
+            },
+        )
+        food["actual_food_total"] += actual_item_total
+        food["discounted_food_total"] += discounted_item_total
+        food["food_total"] += discounted_item_total
+        food["variations"].append(
+            {
+                "id": f"{product_id}-{variation_id}",
+                "variation_id": str(variation_id),
+                "variation_title": variation.title,
+                "unit_price": discounted_unit_price,
+                "quantity": quantity,
+                "addons": [],
+                "addons_total": Decimal("0.00"),
+                "actual_unit_price": variation.price,
+                "discounted_unit_price": discounted_unit_price,
+                "actual_item_total": actual_item_total,
+                "discounted_item_total": discounted_item_total,
+                "item_total": discounted_item_total,
+                "deal_id": str(deal.pk) if deal else None,
+                "deal_info": (
+                    {
+                        "deal_id": str(deal.pk),
+                        "deal_title": deal.title,
+                        "discount_value": deal.discount_value,
+                        "discount_type": deal.discount_type,
+                    }
+                    if deal
+                    else None
+                ),
+            }
+        )
+
+    return {
+        "cart": cart,
+        "foods": list(grouped_foods.values()),
+        "actual_total": actual_total,
+        "discounted_total": discounted_total,
+        "has_deals": has_deals,
+    }
+
+
+def _cart_result(account, message="Cart loaded"):
+    data = _single_vendor_cart_data(account)
+    total_discount = data["actual_total"] - data["discounted_total"]
+    return {
+        "success": True,
+        "message": message,
+        "actual_grand_total": _amount(data["actual_total"]),
+        "discounted_grand_total": _amount(data["discounted_total"]),
+        "total_discount": _amount(total_discount),
+        "has_deals": data["has_deals"],
+        "is_below_minimum_order": False,
+        "low_order_fees": 0,
+        "max_order_amount": 0,
+        "min_order_amount": 0,
+        "cart_id": str(data["cart"].pk),
+        "foods": data["foods"],
+    }
+
+
+def _replace_cart_item(account, product_id, variation_id, quantity):
+    try:
+        product_id = int(product_id)
+        variation_id = int(variation_id)
+        quantity = int(quantity)
+    except (TypeError, ValueError) as error:
+        raise GraphQLError(
+            "Product, variation, and quantity must be valid.",
+            extensions={"code": "BAD_USER_INPUT"},
+        ) from error
+    if quantity < 0 or quantity > 99:
+        raise GraphQLError(
+            "Cart quantity must be between 0 and 99.",
+            extensions={"code": "BAD_USER_INPUT"},
+        )
+    product = Product.objects.filter(pk=product_id, is_active=True).first()
+    variation = ProductVariation.objects.filter(
+        pk=variation_id,
+        product_id=product_id,
+        is_active=True,
+    ).first()
+    if (
+        product is None
+        or variation is None
+        or product.is_out_of_stock
+        or variation.is_out_of_stock
+    ):
+        raise GraphQLError(
+            "The selected product variation is unavailable.",
+            extensions={"code": "ITEM_UNAVAILABLE"},
+        )
+
+    cart = _cart_for_customer(account)
+    items = [
+        item
+        for item in cart.items
+        if not (
+            str(item.get("productId")) == str(product_id)
+            and str(item.get("variationId")) == str(variation_id)
+        )
+    ]
+    if quantity:
+        items.append(
+            {
+                "productId": str(product_id),
+                "variationId": str(variation_id),
+                "quantity": quantity,
+            }
+        )
+    cart.items = items
+    cart.revision += 1
+    cart.save(update_fields=["items", "revision", "updated_at"])
+    return cart
+
+
+def _checkout_data(account, is_pickup=False):
+    cart_data = _single_vendor_cart_data(account)
+    subtotal = cart_data["discounted_total"]
+    configuration = StoreConfiguration.objects.filter(pk=1).first()
+    delivery_charges = (
+        Decimal("0.00")
+        if is_pickup or configuration is None
+        else configuration.delivery_rate
+    )
+    grand_total = subtotal + delivery_charges
+    expires_at = timezone.now() + timedelta(minutes=10)
+    quote_id = signing.dumps(
+        {
+            "customer": str(account.pk),
+            "cartRevision": cart_data["cart"].revision,
+            "isPickup": bool(is_pickup),
+            "subtotal": str(subtotal),
+            "deliveryCharges": str(delivery_charges),
+        },
+        salt="enatega.single-vendor.checkout",
+    )
+    items = [
+        {
+            "food_id": food["food_id"],
+            "food_title": food["food_title"],
+            "category_id": food["category_id"],
+            "variation_id": variation["variation_id"],
+            "variation_title": variation["variation_title"],
+            "quantity": variation["quantity"],
+            "unit_price": _amount(variation["discounted_unit_price"]),
+            "addons": [],
+            "addons_total": 0,
+            "item_total": _amount(variation["discounted_item_total"]),
+        }
+        for food in cart_data["foods"]
+        for variation in food["variations"]
+    ]
+    return {
+        "success": True,
+        "message": "Checkout calculated",
+        "cart_id": str(cart_data["cart"].pk),
+        "subtotal": _amount(subtotal),
+        "delivery_charges": _amount(delivery_charges),
+        "original_delivery_charges": _amount(delivery_charges),
+        "delivery_discount": 0,
+        "service_fee": 0,
+        "minimum_order_fee": 0,
+        "tax_amount": 0,
+        "tax_percentage": 0,
+        "grand_total": _amount(grand_total),
+        "total_discount": _amount(
+            cart_data["actual_total"] - cart_data["discounted_total"]
+        ),
+        "discount_details": {
+            "deal_discount": _amount(
+                cart_data["actual_total"] - cart_data["discounted_total"]
+            )
+        },
+        "has_active_subscription": False,
+        "free_deliveries_remaining": 0,
+        "minimum_order_amount": 0,
+        "is_below_minimum_order": False,
+        "is_below_maximum_order": False,
+        "coupon_discount_amount": 0,
+        "coupon_applied": False,
+        "priority_delivery_fees": 0,
+        "credits_used": 0,
+        "maximum_order_amount": 0,
+        "checkout_quote_id": quote_id,
+        "checkout_quote_expires_at": expires_at,
+        "cart_revision": cart_data["cart"].revision,
+        "items": items,
+    }
+
+
+def _order_payload(order):
+    return {
+        "id": str(order.pk),
+        "order_id": order.order_id,
+        "order_status": order.status,
+        "order_state": order.status,
+        "status": order.status,
+        "payment_method": order.payment_method,
+        "payment_status": "PENDING",
+        "order_amount": float(order.order_amount),
+        "paid_amount": 0,
+        "delivery_charges": float(order.delivery_charges),
+        "tipping": float(order.tipping),
+        "taxation_amount": float(order.taxation_amount),
+        "created_at": order.created_at.isoformat(),
+        "order_date": order.order_date.isoformat(),
+        "expected_time": None,
+        "is_picked_up": order.is_picked_up,
+        "instructions": order.instructions,
+        "restaurant": {"name": "Enatega", "image": ""},
+        "delivery_address": {
+            "delivery_address": order.address.get("deliveryAddress", "")
+        },
+        "items": order.items,
+    }
+
+
+class UpdateSingleVendorCart(graphene.Mutation):
+    class Arguments:
+        input = CartInput(required=True)
+
+    Output = CartResultType
+
+    @staticmethod
+    @transaction.atomic
+    def mutate(_root, info, input):
+        account = _single_vendor_customer(info)
+        for food in input.food:
+            variation = food.variation
+            if variation.addons:
+                raise GraphQLError(
+                    "Product add-ons are not configured for this store.",
+                    extensions={"code": "UNSUPPORTED_OPTION"},
+                )
+            _replace_cart_item(
+                account,
+                food.id,
+                variation.id,
+                variation.count,
+            )
+        return _cart_result(account, "Cart updated")
+
+
+class UpdateSingleVendorCartCount(graphene.Mutation):
+    class Arguments:
+        input = UpdateCartCountInput(required=True)
+
+    Output = UpdateCartCountResultType
+
+    @staticmethod
+    @transaction.atomic
+    def mutate(_root, info, input):
+        account = _single_vendor_customer(info)
+        expected_line_id = f"{input.food_id}-{input.variation}"
+        if input.variation_id != expected_line_id:
+            raise GraphQLError(
+                "The cart item changed. Refresh your cart and try again.",
+                extensions={"code": "STALE_CART_ITEM"},
+            )
+        if input.action not in {"increase", "decrease", "delete"}:
+            raise GraphQLError(
+                "Cart action is invalid.",
+                extensions={"code": "BAD_USER_INPUT"},
+            )
+        cart = _cart_for_customer(account)
+        current_item = next(
+            (
+                item
+                for item in cart.items
+                if str(item.get("productId")) == str(input.food_id)
+                and str(item.get("variationId")) == str(input.variation)
+            ),
+            None,
+        )
+        if current_item is None:
+            raise GraphQLError(
+                "The cart item changed. Refresh your cart and try again.",
+                extensions={"code": "STALE_CART_ITEM"},
+            )
+        current_quantity = int(current_item["quantity"])
+        if (
+            (input.action == "delete" and input.count != 0)
+            or (input.action == "increase" and input.count <= current_quantity)
+            or (
+                input.action == "decrease"
+                and not 0 <= input.count <= current_quantity
+            )
+        ):
+            raise GraphQLError(
+                "Cart action does not match the requested quantity.",
+                extensions={"code": "BAD_USER_INPUT"},
+            )
+        cart = _replace_cart_item(
+            account,
+            input.food_id,
+            input.variation,
+            input.count,
+        )
+        data = _single_vendor_cart_data(account)
+        food = next(
+            (
+                item
+                for item in data["foods"]
+                if item["food_id"] == str(input.food_id)
+            ),
+            None,
+        )
+        variation = next(
+            (
+                item
+                for item in food["variations"]
+                if item["variation_id"] == str(input.variation)
+            ),
+            None,
+        ) if food else None
+        line_total = (
+            variation["discounted_item_total"]
+            if variation
+            else Decimal("0.00")
+        )
+        return {
+            "success": True,
+            "message": "Cart updated",
+            "quantity": input.count,
+            "item_total": _amount(line_total),
+            "food_total": _amount(
+                food["discounted_food_total"] if food else Decimal("0.00")
+            ),
+            "grand_total": _amount(data["discounted_total"]),
+            "is_below_minimum_order": False,
+        }
+
+
+class ClearSingleVendorCart(graphene.Mutation):
+    class Arguments:
+        pass
+
+    Output = CartMutationResultType
+
+    @staticmethod
+    @transaction.atomic
+    def mutate(_root, info):
+        account = _single_vendor_customer(info)
+        cart = _cart_for_customer(account)
+        cart.items = []
+        cart.revision += 1
+        cart.save(update_fields=["items", "revision", "updated_at"])
+        return {"success": True, "message": "Cart cleared"}
+
+
 class CatalogQuery(graphene.ObjectType):
     single_vendor_discovery = graphene.Field(
         SingleVendorDiscoveryType,
@@ -1257,11 +1912,24 @@ class CatalogQuery(graphene.ObjectType):
         user_id=graphene.ID(name="userId"),
         limit=graphene.Int(),
         offset=graphene.Int(),
+        page=graphene.Int(),
     )
     get_users_active_orders = graphene.List(
         OrderStubType,
         user_id=graphene.ID(name="userId"),
+        limit=graphene.Int(),
+        page=graphene.Int(),
     )
+    get_user_cart = graphene.Field(CartResultType)
+    calculate_checkout = graphene.Field(
+        CheckoutQuoteType,
+        is_pickup=graphene.Boolean(name="isPickup"),
+        lat_destination=graphene.Float(name="latDestination"),
+        long_destination=graphene.Float(name="longDestination"),
+        coupon=graphene.String(),
+    )
+    get_schedule_by_day = graphene.List(ScheduleDayType)
+    recent_active_order = graphene.Field(RecentActiveOrderType)
     all_orders_without_pagination = graphene.List(
         OrderStubType,
         date_keyword=graphene.String(name="dateKeyword"),
@@ -1589,12 +2257,68 @@ class CatalogQuery(graphene.ObjectType):
         return []
 
     @staticmethod
-    def resolve_get_users_past_orders(_root, _info, **kwargs):
+    def resolve_get_users_past_orders(_root, info, limit=10, offset=0, page=1, **kwargs):
+        account = _single_vendor_customer(info)
+        if account.mode != DemoAccount.Mode.SINGLE:
+            return []
+        limit = max(1, min(limit or 10, 50))
+        offset = max(0, offset or 0)
+        if page and page > 1:
+            offset = (page - 1) * limit
+        orders = SingleVendorOrder.objects.filter(customer=account).exclude(
+            status__in=["PENDING", "ACCEPTED", "ASSIGNED", "PICKED"]
+        )
+        return [
+            _order_payload(order)
+            for order in orders[offset : offset + limit]
+        ]
+
+    @staticmethod
+    def resolve_get_users_active_orders(_root, info, limit=10, page=1, **kwargs):
+        account = _single_vendor_customer(info)
+        if account.mode != DemoAccount.Mode.SINGLE:
+            return []
+        limit = max(1, min(limit or 10, 50))
+        offset = (max(1, page or 1) - 1) * limit
+        orders = SingleVendorOrder.objects.filter(
+            customer=account,
+            status__in=["PENDING", "ACCEPTED", "ASSIGNED", "PICKED"],
+        )
+        return [_order_payload(order) for order in orders[offset : offset + limit]]
+
+    @staticmethod
+    def resolve_get_user_cart(_root, info):
+        return _cart_result(_single_vendor_customer(info))
+
+    @staticmethod
+    def resolve_calculate_checkout(
+        _root, info, is_pickup=False, **_kwargs
+    ):
+        return _checkout_data(
+            _single_vendor_customer(info),
+            is_pickup=is_pickup,
+        )
+
+    @staticmethod
+    def resolve_get_schedule_by_day(_root, _info):
         return []
 
     @staticmethod
-    def resolve_get_users_active_orders(_root, _info, **kwargs):
-        return []
+    def resolve_recent_active_order(_root, info):
+        account = _single_vendor_customer(info)
+        order = (
+            SingleVendorOrder.objects.filter(
+                customer=account,
+                status__in=["PENDING", "ACCEPTED", "ASSIGNED", "PICKED"],
+            )
+            .order_by("-created_at")
+            .first()
+        )
+        return {
+            "success": True,
+            "message": "Active order found" if order else "No active orders",
+            "raw_order": _order_payload(order) if order else None,
+        }
 
     @staticmethod
     def resolve_all_orders_without_pagination(_root, _info, **kwargs):
@@ -1978,6 +2702,7 @@ class CatalogQuery(graphene.ObjectType):
             tickets=[],
             data=[],
             total_count=0,
+            docs_count=0,
             current_page=current_page,
             total_pages=0,
         )

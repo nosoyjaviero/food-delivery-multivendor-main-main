@@ -1,7 +1,7 @@
 from datetime import timedelta
 from decimal import Decimal, InvalidOperation
 import re
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import graphene
 from google.auth.exceptions import GoogleAuthError
@@ -13,11 +13,24 @@ from django.core import signing
 from django.core.exceptions import ValidationError
 from django.core.validators import validate_email
 from django.db import IntegrityError, transaction
+from django.utils.dateparse import parse_datetime
 from django.utils import timezone
 from graphql import GraphQLError
 
-from catalog.models import Restaurant, StoreConfiguration
-from catalog.schema import CatalogQuery, RestaurantPreviewType
+from catalog.models import (
+    Restaurant,
+    SingleVendorOrder,
+    StoreConfiguration,
+)
+from catalog.schema import (
+    CatalogQuery,
+    OrderStubType,
+    RestaurantPreviewType,
+    ScheduleDataInput,
+    UpdateSingleVendorCart,
+    UpdateSingleVendorCartCount,
+    ClearSingleVendorCart,
+)
 
 from .models import CustomerAddress, DemoAccount
 
@@ -86,6 +99,9 @@ class CustomerProfileType(graphene.ObjectType):
     notification_token = graphene.String(name="notificationToken")
     is_order_notification = graphene.Boolean(name="isOrderNotification")
     is_offer_notification = graphene.Boolean(name="isOfferNotification")
+    user_type = graphene.String(name="userType")
+    is_active = graphene.Boolean(name="isActive")
+    stripe_plan_id = graphene.String(name="stripe_plan_id")
     addresses = graphene.List(CustomerProfileAddressType)
     favourite = graphene.List(graphene.ID)
 
@@ -445,6 +461,9 @@ def _profile_payload(account):
         "notification_token": account.notification_token,
         "is_order_notification": account.is_order_notification,
         "is_offer_notification": account.is_offer_notification,
+        "user_type": account.role,
+        "is_active": account.is_active,
+        "stripe_plan_id": None,
         "addresses": _customer_addresses(account),
         "favourite": account.favorite_restaurants,
     }
@@ -622,6 +641,198 @@ class SelectAddress(graphene.Mutation):
                 address.selected = True
                 address.save(update_fields=["selected", "updated_at"])
         return _profile_payload(account)
+
+
+class PlaceSingleVendorOrder(graphene.Mutation):
+    class Arguments:
+        payment_method = graphene.String(required=True, name="paymentMethod")
+        address = AddressInput(required=True)
+        tipping = graphene.Float(required=True)
+        order_date = graphene.String(required=True, name="orderDate")
+        is_picked_up = graphene.Boolean(required=True, name="isPickedUp")
+        special_instructions = graphene.String(name="specialInstructions")
+        coupon_code = graphene.String(name="couponCode")
+        instructions = graphene.String()
+        schedule_data = ScheduleDataInput(name="scheduleData")
+        is_priority = graphene.Boolean(name="isPriority")
+        idempotency_key = graphene.String(name="idempotencyKey")
+        checkout_quote_id = graphene.String(name="checkoutQuoteId")
+
+    Output = OrderStubType
+
+    @staticmethod
+    @transaction.atomic
+    def mutate(
+        _root,
+        info,
+        payment_method,
+        address,
+        tipping,
+        order_date,
+        is_picked_up,
+        special_instructions=None,
+        coupon_code=None,
+        instructions=None,
+        schedule_data=None,
+        is_priority=False,
+        idempotency_key=None,
+        checkout_quote_id=None,
+    ):
+        from catalog import schema as catalog_schema
+
+        account = catalog_schema._single_vendor_customer(info)
+        account = DemoAccount.objects.select_for_update().get(pk=account.pk)
+        if idempotency_key and len(idempotency_key) > 100:
+            raise GraphQLError(
+                "Idempotency key is too long.",
+                extensions={"code": "BAD_USER_INPUT"},
+            )
+        if idempotency_key:
+            existing = SingleVendorOrder.objects.filter(
+                customer=account,
+                idempotency_key=idempotency_key,
+            ).first()
+            if existing:
+                return catalog_schema._order_payload(existing)
+
+        if payment_method.upper() != "COD":
+            raise GraphQLError(
+                "Only cash on delivery or pickup is enabled in the local backend.",
+                extensions={"code": "PAYMENT_METHOD_UNAVAILABLE"},
+            )
+        if coupon_code:
+            raise GraphQLError(
+                "Coupons are not configured in the local backend.",
+                extensions={"code": "COUPON_UNAVAILABLE"},
+            )
+        if is_priority:
+            raise GraphQLError(
+                "Priority delivery is not configured in the local backend.",
+                extensions={"code": "OPTION_UNAVAILABLE"},
+            )
+        if schedule_data and schedule_data.is_scheduled:
+            raise GraphQLError(
+                "Scheduled ordering is not configured for this store.",
+                extensions={"code": "SCHEDULE_UNAVAILABLE"},
+            )
+        if not checkout_quote_id:
+            raise GraphQLError(
+                "Refresh checkout before placing the order.",
+                extensions={"code": "CHECKOUT_QUOTE_REQUIRED"},
+            )
+
+        try:
+            quote = signing.loads(
+                checkout_quote_id,
+                salt="enatega.single-vendor.checkout",
+                max_age=600,
+            )
+        except signing.BadSignature as error:
+            raise GraphQLError(
+                "Checkout quote is invalid or expired. Refresh checkout.",
+                extensions={"code": "CHECKOUT_QUOTE_INVALID"},
+            ) from error
+
+        cart_data = catalog_schema._single_vendor_cart_data(account)
+        if (
+            quote.get("customer") != str(account.pk)
+            or quote.get("cartRevision") != cart_data["cart"].revision
+            or quote.get("isPickup") != bool(is_picked_up)
+            or Decimal(quote.get("subtotal", "-1"))
+            != cart_data["discounted_total"]
+        ):
+            raise GraphQLError(
+                "Your cart changed. Refresh checkout before placing the order.",
+                extensions={"code": "CHECKOUT_QUOTE_STALE"},
+            )
+        if not cart_data["foods"]:
+            raise GraphQLError(
+                "Your cart is empty.",
+                extensions={"code": "EMPTY_CART"},
+            )
+
+        try:
+            tip_amount = Decimal(str(tipping))
+            parsed_order_date = parse_datetime(order_date)
+        except (ValueError, TypeError, ArithmeticError) as error:
+            raise GraphQLError(
+                "Order date or tip is invalid.",
+                extensions={"code": "BAD_USER_INPUT"},
+            ) from error
+        if (
+            not tip_amount.is_finite()
+            or tip_amount < 0
+            or tip_amount > Decimal("1000")
+            or parsed_order_date is None
+        ):
+            raise GraphQLError(
+                "Order date or tip is invalid.",
+                extensions={"code": "BAD_USER_INPUT"},
+            )
+        if timezone.is_naive(parsed_order_date):
+            parsed_order_date = timezone.make_aware(parsed_order_date)
+
+        try:
+            latitude = Decimal(address.latitude)
+            longitude = Decimal(address.longitude)
+        except (ValueError, TypeError, ArithmeticError) as error:
+            raise GraphQLError(
+                "Delivery coordinates are invalid.",
+                extensions={"code": "BAD_USER_INPUT"},
+            ) from error
+        if (
+            not is_picked_up
+            and (
+                not address.delivery_address.strip()
+                or not Decimal("-90") <= latitude <= Decimal("90")
+                or not Decimal("-180") <= longitude <= Decimal("180")
+            )
+        ):
+            raise GraphQLError(
+                "A valid delivery address is required.",
+                extensions={"code": "BAD_USER_INPUT"},
+            )
+
+        delivery_charges = Decimal(quote.get("deliveryCharges", "0"))
+        order_amount = (
+            cart_data["discounted_total"] + delivery_charges + tip_amount
+        )
+        items = [
+            {
+                "title": food["food_title"],
+                "quantity": variation["quantity"],
+                "variationTitle": variation["variation_title"],
+                "price": str(variation["discounted_unit_price"]),
+            }
+            for food in cart_data["foods"]
+            for variation in food["variations"]
+        ]
+        order = SingleVendorOrder.objects.create(
+            customer=account,
+            order_id=f"SV-{uuid4().hex[:12].upper()}",
+            idempotency_key=idempotency_key or "",
+            status="PENDING",
+            payment_method="COD",
+            order_amount=order_amount,
+            delivery_charges=delivery_charges,
+            tipping=tip_amount,
+            is_picked_up=is_picked_up,
+            order_date=parsed_order_date,
+            address={
+                "label": address.label,
+                "deliveryAddress": address.delivery_address,
+                "details": address.details or "",
+                "latitude": str(latitude),
+                "longitude": str(longitude),
+            },
+            items=items,
+            instructions=(instructions or special_instructions or "").strip(),
+        )
+        cart = cart_data["cart"]
+        cart.items = []
+        cart.revision += 1
+        cart.save(update_fields=["items", "revision", "updated_at"])
+        return catalog_schema._order_payload(order)
 
 
 class OwnerLogin(graphene.Mutation):
@@ -914,6 +1125,10 @@ class Mutation(graphene.ObjectType):
     edit_address = EditAddress.Field()
     delete_address = DeleteAddress.Field()
     select_address = SelectAddress.Field()
+    user_cart_data = UpdateSingleVendorCart.Field()
+    update_user_cart_count = UpdateSingleVendorCartCount.Field()
+    clear_cart = ClearSingleVendorCart.Field()
+    place_order = PlaceSingleVendorOrder.Field()
 
 
 schema = graphene.Schema(query=Query, mutation=Mutation)

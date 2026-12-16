@@ -5,12 +5,16 @@ param(
   [int]$Port = 8000,
   [ValidateSet('MULTI', 'SINGLE', 'TOGGLE')]
   [string]$VendorMode = 'MULTI',
-  [bool]$IsWeb = $false,
-  [bool]$IsAdmin = $false,
+  [ValidateSet('true', 'false')]
+  [string]$IsWeb = 'false',
+  [ValidateSet('true', 'false')]
+  [string]$IsAdmin = 'false',
   [switch]$BackendOnly
 )
 
 $ErrorActionPreference = 'Stop'
+$script:isWebMode = $IsWeb -ieq 'true'
+$script:isAdminMode = $IsAdmin -ieq 'true'
 $repositoryRoot = Split-Path -Parent $PSScriptRoot
 $backendDirectory = Join-Path $repositoryRoot 'backend'
 $modules = @(
@@ -24,12 +28,14 @@ $modules = @(
 $script:activeTunnels = [System.Collections.Generic.List[object]]::new()
 
 function Find-Cloudflared {
-  $command = Get-Command cloudflared.exe -ErrorAction SilentlyContinue
+  $command = Get-Command cloudflared.exe -ErrorAction SilentlyContinue |
+    Select-Object -First 1
   if (-not $command) {
-    $command = Get-Command cloudflared -ErrorAction SilentlyContinue
+    $command = Get-Command cloudflared -ErrorAction SilentlyContinue |
+      Select-Object -First 1
   }
   if ($command) {
-    return $command.Source
+    return [string]$command.Source
   }
 
   foreach ($candidate in @(
@@ -105,8 +111,12 @@ function Ensure-Cloudflared {
   $winget = Get-Command winget.exe -ErrorAction SilentlyContinue
   if ($winget) {
     Write-Host 'Cloudflared no esta instalado. Intentando instalarlo desde el catalogo oficial de WinGet...'
-    & $winget.Source install --exact --id Cloudflare.cloudflared --silent --accept-source-agreements --accept-package-agreements
-    if ($LASTEXITCODE -eq 0) {
+    $installOutput = @(& $winget.Source install --exact --id Cloudflare.cloudflared --silent --accept-source-agreements --accept-package-agreements 2>&1)
+    $installExitCode = $LASTEXITCODE
+    if ($installOutput) {
+      $installOutput | ForEach-Object { Write-Host $_ }
+    }
+    if ($installExitCode -eq 0) {
       $path = Find-Cloudflared
       if ($path) {
         return $path
@@ -164,6 +174,11 @@ function Start-QuickTunnel {
     [Parameter(Mandatory = $true)][string]$Name,
     [Parameter(Mandatory = $true)][int]$LocalPort
   )
+
+  if ($script:cloudflaredPath -isnot [string] -or
+    -not (Test-Path -LiteralPath $script:cloudflaredPath -PathType Leaf)) {
+    throw 'No se resolvio una ruta valida al ejecutable cloudflared.'
+  }
 
   $logName = "enatega-$Name-$([Guid]::NewGuid().ToString('N'))"
   $stdoutPath = Join-Path ([System.IO.Path]::GetTempPath()) "$logName.out.log"
@@ -346,7 +361,7 @@ if (Test-LocalPort -PortNumber 8000) {
 if (-not $BackendOnly -and (Test-LocalPort -PortNumber $Port)) {
   throw "El puerto $Port ya esta ocupado. Cierra primero la aplicacion local y vuelve a intentarlo."
 }
-if ($IsAdmin) {
+if ($script:isAdminMode) {
   Write-Warning 'Vas a publicar un panel administrativo. Cualquier persona con la URL temporal podra abrirlo; Cloudflare Quick Tunnel no añade autenticacion.'
   if ((Read-Host 'Escribe PUBLICAR para confirmar la exposicion temporal') -cne 'PUBLICAR') {
     Write-Host 'Operacion cancelada; no se inicio ningun tunel.'
@@ -368,7 +383,7 @@ try {
   $apiHost = ([uri]$apiUrl).Host
   Write-Host "URL temporal de la API: $apiUrl"
 
-  if (-not $BackendOnly -and $IsWeb) {
+  if (-not $BackendOnly -and $script:isWebMode) {
     Write-Host "Creando un tunel temporal para $AppName en localhost:$Port..."
     $frontendTunnel = Start-QuickTunnel -Name 'app' -LocalPort $Port
     $script:frontendUrl = $frontendTunnel.Url
@@ -378,9 +393,9 @@ try {
   Start-Backend -AllowedHost $apiHost
 
   if (-not $BackendOnly) {
-    $frontendProcess = Start-Frontend -Directory $Module -FrontendPort $Port -WebMode $IsWeb
+    $frontendProcess = Start-Frontend -Directory $Module -FrontendPort $Port -WebMode $script:isWebMode
     Write-Host ''
-    if ($IsWeb) {
+    if ($script:isWebMode) {
       Write-Host "URL PUBLICA DE $AppName : $script:frontendUrl"
       Write-Host 'Comparte esta URL con las personas autorizadas; no compartas la URL de la API.'
       Start-Process $script:frontendUrl

@@ -109,9 +109,9 @@ function Find-Jdk17Home {
     }
     $versionResult = Invoke-CapturedProcess -FilePath $candidate -Arguments @('-version')
     if ($versionResult.ExitCode -eq 0 -and $versionResult.Output -match 'version "17(?:\.|")') {
-      $home = Split-Path (Split-Path $candidate -Parent) -Parent
-      if (Test-Path -LiteralPath (Join-Path $home 'bin\javac.exe') -PathType Leaf) {
-        return $home
+      $jdkHomeCandidate = Split-Path (Split-Path $candidate -Parent) -Parent
+      if (Test-Path -LiteralPath (Join-Path $jdkHomeCandidate 'bin\javac.exe') -PathType Leaf) {
+        return $jdkHomeCandidate
       }
     }
   }

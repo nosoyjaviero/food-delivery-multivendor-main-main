@@ -248,3 +248,46 @@ class StoreConfiguration(models.Model):
 
     def __str__(self):
         return "Single-vendor configuration"
+
+
+class SingleVendorCart(models.Model):
+    customer = models.OneToOneField(
+        "accounts.DemoAccount",
+        related_name="single_vendor_cart",
+        on_delete=models.CASCADE,
+    )
+    items = models.JSONField(default=list, blank=True)
+    revision = models.PositiveIntegerField(default=0)
+    updated_at = models.DateTimeField(auto_now=True)
+
+
+class SingleVendorOrder(models.Model):
+    customer = models.ForeignKey(
+        "accounts.DemoAccount",
+        related_name="single_vendor_orders",
+        on_delete=models.CASCADE,
+    )
+    order_id = models.CharField(max_length=40, unique=True)
+    idempotency_key = models.CharField(max_length=100, blank=True)
+    status = models.CharField(max_length=24, default="PENDING")
+    payment_method = models.CharField(max_length=24, default="COD")
+    order_amount = models.DecimalField(max_digits=10, decimal_places=2)
+    delivery_charges = models.DecimalField(max_digits=10, decimal_places=2)
+    tipping = models.DecimalField(max_digits=10, decimal_places=2, default=0)
+    taxation_amount = models.DecimalField(max_digits=10, decimal_places=2, default=0)
+    is_picked_up = models.BooleanField(default=False)
+    order_date = models.DateTimeField()
+    address = models.JSONField(default=dict, blank=True)
+    items = models.JSONField(default=list, blank=True)
+    instructions = models.TextField(blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["customer", "idempotency_key"],
+                condition=~models.Q(idempotency_key=""),
+                name="catalog_single_order_idempotency_per_customer",
+            )
+        ]

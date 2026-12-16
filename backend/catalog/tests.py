@@ -1,8 +1,11 @@
 from unittest.mock import patch
 
+from django.core import signing
+from django.utils import timezone
 from django.test import SimpleTestCase, override_settings
 from graphene_django.utils.testing import GraphQLTestCase
 
+from accounts.models import DemoAccount
 from .models import (
     Banner,
     Category,
@@ -506,6 +509,237 @@ class SingleVendorDiscoveryTests(GraphQLTestCase):
         shared = response.json()["data"]["shared"]
         self.assertEqual(shared["_id"], configuration["_id"])
         self.assertEqual(shared["googleMapLibraries"], "places,drawing,geometry")
+
+
+class SingleVendorCartCheckoutTests(GraphQLTestCase):
+    GRAPHQL_URL = "/graphql"
+
+    @classmethod
+    def setUpTestData(cls):
+        cls.account = DemoAccount.objects.create(
+            identifier="cart-customer@example.test",
+            role=DemoAccount.Role.CUSTOMER,
+            mode=DemoAccount.Mode.SINGLE,
+            password_hash="unused",
+            name="Cart Customer",
+        )
+        cls.category = Category.objects.create(name="Burgers", slug="cart-burgers")
+        cls.product = Product.objects.create(
+            category=cls.category,
+            title="Classic Burger",
+            slug="cart-classic-burger",
+        )
+        cls.variation = ProductVariation.objects.create(
+            product=cls.product,
+            title="Regular",
+            price="9.50",
+        )
+        cls.token = signing.dumps(str(cls.account.pk), salt="enatega.local.access")
+        StoreConfiguration.objects.create(delivery_rate="2.50")
+
+    @property
+    def auth_headers(self):
+        return {"Authorization": f"Bearer {self.token}"}
+
+    def test_cart_schedule_checkout_and_order_history_match_web_documents(self):
+        add_to_cart = self.query(
+            """
+            mutation UserCartData($input: CartInput!) {
+              userCartData(input: $input) {
+                success
+                foods {
+                  foodId foodTitle
+                  variations {
+                    _id variationId quantity unitPrice actualItemTotal itemTotal
+                  }
+                }
+                discountedGrandTotal
+              }
+            }
+            """,
+            variables={
+                "input": {
+                    "food": [
+                        {
+                            "_id": str(self.product.pk),
+                            "categoryId": str(self.category.pk),
+                            "variation": {"_id": str(self.variation.pk), "count": 2},
+                        }
+                    ]
+                }
+            },
+            headers=self.auth_headers,
+        )
+        self.assertResponseNoErrors(add_to_cart)
+        cart = add_to_cart.json()["data"]["userCartData"]
+        self.assertTrue(cart["success"])
+        self.assertEqual(cart["foods"][0]["variations"][0]["quantity"], 2)
+        self.assertEqual(cart["discountedGrandTotal"], 19)
+
+        quantity_update = self.query(
+            """
+            mutation UpdateUserCartCount($input: UpdateCartCountInput!) {
+              updateUserCartCount(input: $input) {
+                success quantity itemTotal foodTotal grandTotal
+              }
+            }
+            """,
+            variables={
+                "input": {
+                    "variation_id": f"{self.product.pk}-{self.variation.pk}",
+                    "foodId": str(self.product.pk),
+                    "categoryId": str(self.category.pk),
+                    "variationId": str(self.variation.pk),
+                    "action": "decrease",
+                    "count": 2,
+                }
+            },
+            headers=self.auth_headers,
+        )
+        self.assertResponseNoErrors(quantity_update)
+        self.assertEqual(
+            quantity_update.json()["data"]["updateUserCartCount"]["grandTotal"],
+            19,
+        )
+
+        checkout = self.query(
+            """
+            query CalculateCheckout($isPickup: Boolean) {
+              calculateCheckout(isPickup: $isPickup) {
+                success subtotal deliveryCharges grandTotal checkoutQuoteId
+                items { foodId foodTitle quantity unitPrice itemTotal }
+              }
+              getScheduleByDay { date day dayId timings { id times { id startTime endTime maxOrder } } }
+            }
+            """,
+            variables={"isPickup": True},
+            headers=self.auth_headers,
+        )
+        self.assertResponseNoErrors(checkout)
+        checkout_data = checkout.json()["data"]["calculateCheckout"]
+        self.assertEqual(checkout_data["subtotal"], 19)
+        self.assertEqual(checkout_data["grandTotal"], 19)
+        self.assertTrue(checkout_data["checkoutQuoteId"])
+
+        placed = self.query(
+            """
+            mutation PlaceOrder(
+              $address: AddressInput!, $orderDate: String!, $checkoutQuoteId: String!
+            ) {
+              placeOrder(
+                paymentMethod: "COD", address: $address, tipping: 0,
+                orderDate: $orderDate, isPickedUp: true,
+                checkoutQuoteId: $checkoutQuoteId, idempotencyKey: "cart-test-order"
+              ) {
+                _id orderId orderStatus orderDate expectedTime isPickedUp
+              }
+            }
+            """,
+            variables={
+                "address": {
+                    "label": "Pickup",
+                    "deliveryAddress": "",
+                    "details": "",
+                    "longitude": "0",
+                    "latitude": "0",
+                },
+                "orderDate": timezone.now().isoformat(),
+                "checkoutQuoteId": checkout_data["checkoutQuoteId"],
+            },
+            headers=self.auth_headers,
+        )
+        self.assertResponseNoErrors(placed)
+        order = placed.json()["data"]["placeOrder"]
+        self.assertTrue(order["orderId"].startswith("SV-"))
+        self.assertEqual(order["orderStatus"], "PENDING")
+        self.assertTrue(order["isPickedUp"])
+
+        history = self.query(
+            """
+            query SingleVendorActiveOrders($limit: Int, $page: Int) {
+              getUsersActiveOrders(limit: $limit, page: $page) {
+                _id orderId orderStatus createdAt orderDate expectedTime
+                restaurant { name image }
+              }
+            }
+            """,
+            variables={"limit": 10, "page": 1},
+            headers=self.auth_headers,
+        )
+        self.assertResponseNoErrors(history)
+        self.assertEqual(
+            history.json()["data"]["getUsersActiveOrders"][0]["orderId"],
+            order["orderId"],
+        )
+
+        recent = self.query(
+            """
+            query SingleVendorRecentActiveOrder {
+              recentActiveOrder {
+                success
+                rawOrder {
+                  _id orderId orderStatus orderState orderAmount createdAt
+                  expectedTime completionTime isPickedUp
+                  restaurant { _id name image address }
+                  deliveryAddress { deliveryAddress }
+                  items { _id title quantity }
+                  eta { phase estimatedArrivalAt windowStartAt windowEndAt }
+                }
+              }
+            }
+            """,
+            headers=self.auth_headers,
+        )
+        self.assertResponseNoErrors(recent)
+        self.assertEqual(
+            recent.json()["data"]["recentActiveOrder"]["rawOrder"]["orderId"],
+            order["orderId"],
+        )
+
+        cleared = self.query(
+            "{ getUserCart { success foods { foodId } discountedGrandTotal } }",
+            headers=self.auth_headers,
+        )
+        self.assertResponseNoErrors(cleared)
+        self.assertEqual(cleared.json()["data"]["getUserCart"]["foods"], [])
+
+    def test_support_ticket_listing_accepts_customer_web_selection(self):
+        profile = self.query(
+            """
+            query SingleVendorProfile {
+              profile {
+                _id name phone phoneIsVerified email emailIsVerified
+                notificationToken userType isActive stripe_plan_id
+                isOrderNotification isOfferNotification
+                addresses { _id label deliveryAddress details selected }
+                favourite
+              }
+            }
+            """,
+            headers=self.auth_headers,
+        )
+        self.assertResponseNoErrors(profile)
+
+        response = self.query(
+            """
+            query GetSingleUserSupportTickets($input: SingleUserSupportTicketsInput!) {
+              getSingleUserSupportTickets(input: $input) {
+                tickets {
+                  _id title description status category orderId otherDetails
+                  createdAt updatedAt user { _id name email phone }
+                }
+                docsCount totalPages currentPage
+              }
+            }
+            """,
+            variables={"input": {"userId": str(self.account.pk), "page": 1, "limit": 10}},
+            headers=self.auth_headers,
+        )
+        self.assertResponseNoErrors(response)
+        self.assertEqual(
+            response.json()["data"]["getSingleUserSupportTickets"]["docsCount"],
+            0,
+        )
 
 
 class MultiVendorDiscoveryTests(GraphQLTestCase):
