@@ -12,6 +12,7 @@ pantallas/código donde corresponde. Las rutas que delimitan el alcance están e
 - [Opción 1: web de pedidos](./01_web_pedidos.md)
 - [Opciones 2 y 3: paneles administrativos compartidos](./02_paneles_administracion.md)
 - [Opción 3: funciones exclusivas monovendedor](./03_exclusivos_monovendedor.md)
+- [Recorrido de alta de negocio y productos](../RECORRIDO_NEGOCIO_PRODUCTOS.me)
 - [Servicios transversales pendientes](./04_servicios_transversales.md)
 - [App móvil de cliente](./05_app_cliente_movil.md)
 - [App móvil de repartidor](./06_app_repartidor.md)

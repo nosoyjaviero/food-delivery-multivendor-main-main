@@ -3,7 +3,12 @@
 El panel monovendedor comparte los flujos administrativos de
 [02_paneles_administracion.md](./02_paneles_administracion.md). Este documento
 cubre los módulos adicionales de `/management/user-credits`,
-`/product-management/deals`, `/referral-wallet` y `/subscription`.
+`/admin/store/product-management/deals`, `/referral-wallet` y `/subscription`.
+El alta del negocio y el catálogo usan las pantallas compartidas de vendedor,
+tienda, categorías y productos; consulta
+[RECORRIDO_NEGOCIO_PRODUCTOS.me](../RECORRIDO_NEGOCIO_PRODUCTOS.me). El modo
+monovendedor presenta una única tienda, pero Django local tampoco implementa
+las mutaciones de administración que guardan ese negocio y su catálogo.
 
 ## 1. Ofertas y precios de productos
 

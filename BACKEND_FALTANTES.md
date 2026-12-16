@@ -1,6 +1,6 @@
 # Auditoría de lo que falta en el backend
 
-Revisado el 13 de diciembre de 2026 contra el código de `backend/` y las
+Revisado el 16 de diciembre de 2026 contra el código de `backend/` y las
 operaciones GraphQL que consumen las opciones 1, 2 y 3 de
 `Iniciar-Enatega.bat`.
 
@@ -14,6 +14,8 @@ pantalla puede abrir y, aun así, no poder guardar ni cargar sus datos.
 
 Los flujos paso a paso por módulo, incluyendo los que aún no tienen API, están
 en [diagramas/](./diagramas/README.md).
+El recorrido desde el formulario del panel hasta categorías y productos está
+en [RECORRIDO_NEGOCIO_PRODUCTOS.me](./RECORRIDO_NEGOCIO_PRODUCTOS.me).
 
 La API local está en `/graphql` y `/graphql/`. Además, hay una API REST pequeña
 para mapas en `/api/maps/`. Aún no hay servidor GraphQL de suscripciones,
@@ -122,8 +124,8 @@ sus límites. La simulación no persiste despacho.
 | P0 | Checkout y pedidos | Modelos de pedido y líneas; crear pedido de forma transaccional; guardar dirección y precios; cancelar; consultar pedidos activos, anteriores, detalle y seguimiento. | `PlaceOrder`, `SingleVendorPlaceOrder`, `AbortOrder`, `Orders`, `GetUsersActiveOrders`, `GetUsersPastOrders`, `SingleVendorOrderDetailsPage`, `SingleVendorOrderTracking`. |
 | P0 | Pagos | Integración real con Tilopay, Stripe y PayPal; crear y confirmar pagos; verificar firmas de webhook; registrar reembolsos y estados sin confiar en el importe enviado por el cliente. | Checkout, `SingleVendorPaymentSuccess` y flujos de pago de la web. |
 | P0 | Moneda CRC | Configurar CRC/USD seleccionable en servidor; obtener y cachear una tasa oficial; fijar la tasa, moneda e importe convertidos en cada cotización/pedido; y validar que el proveedor de pago contratado acepte CRC. Nada de esto habilita hoy cobros en CRC. | `SAVE_CURRENCY_CONFIGURATION`, checkout y pagos. |
-| P1 | Administración de tiendas | CRUD y permisos para vendedores, tiendas, personal, usuarios y repartidores; asociación segura de una cuenta a sus tiendas. | `CreateVendor`, `EditVendor`, `DeleteVendor`, `CreateRestaurant`, `EditRestaurant`, `CreateStaff`, `CreateRider`, `GetVendor`, `RestaurantByOwner`, `UsersPaginated`, `StaffsPaginated`, `RidersPaginated`. |
-| P1 | Administración de catálogo | CRUD de categorías, subcategorías, productos, variaciones/precios, opciones y complementos; validación y control de disponibilidad. | `CreateFood`, `EditFood`, `DeleteFood`, `CreateCategory`, `EditCategory`, `DeleteCategory`, `CreateOptions`, `CreateAddons`, `CreatePriceForProduct`, `UpdateFoodOutOfStock`. |
+| P1 | Administración de tiendas | El panel incluye formularios de alta/edición de vendedores y tiendas, tanto en `/general/vendors` como en `/admin/vendor/stores`. En Django faltan CRUD y permisos para vendedores, tiendas, personal, usuarios y repartidores, además de la asociación segura de una cuenta a sus tiendas. | `CreateVendor`, `EditVendor`, `DeleteVendor`, `CreateRestaurant`, `EditRestaurant`, `CreateStaff`, `CreateRider`, `GetVendor`, `RestaurantByOwner`, `UsersPaginated`, `StaffsPaginated`, `RidersPaginated`. |
+| P1 | Administración de catálogo | El panel ofrece formularios en `/admin/store/product-management/category`, `/food`, `/options` y `/add-ons`. En Django faltan mutaciones CRUD para categorías, subcategorías, productos, variaciones/precios, opciones y complementos, con validación y control de disponibilidad. | `CreateFood`, `EditFood`, `DeleteFood`, `CreateCategory`, `EditCategory`, `DeleteCategory`, `CreateOptions`, `CreateAddons`, `CreatePriceForProduct`, `UpdateFoodOutOfStock`. |
 | P1 | Operación de pedidos y repartidores | **Solo existe un ranking simulado** de candidatos. Faltan entidades persistentes de repartidor y pedido, ubicación/estado en vivo, ETA de ruta, ofertas con aceptación/rechazo, asignación transaccional y despacho por zona. | `GetActiveOrders`, `allOrdersPaginated`, `ordersByRestId`, `UpdateStatus`, `AssignRider`, `OrderFilterOptions`, `RidersByZone`. |
 | P1 | Mapas y geocodificación | API básica de configuración, búsqueda, rutas y simulación implementada e integrada con MapLibre en apps, web y paneles. La simulación no persiste despacho ni ubicación en tiempo real. Para producción se requiere proveedor de teselas/rutas con SLA y configuración CORS de los orígenes reales. | Mapas de ubicación, dirección, zonas, despacho y seguimiento en web y apps. |
 | P1 | Actualizaciones en vivo | WebSockets y autenticación de suscripciones para pedidos, despacho, ubicación del repartidor y mensajes. El endpoint actual usa `GraphQLView` HTTP y no implementa ninguna suscripción. | `SubscriptionOrder`, `SubscriptionDispatcher`, `SubscriptionOrderTracking`, `RiderUpdated`, `SubscriptionRiderLocation`. |

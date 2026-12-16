@@ -172,6 +172,13 @@ productos, pedidos, configuración, zonas, despacho, soporte y finanzas.
 | `/wallet/withdraw-requests` | [http://localhost:3001/wallet/withdraw-requests](http://localhost:3001/wallet/withdraw-requests) | Retiros |
 | `/forbidden` | [http://localhost:3001/forbidden](http://localhost:3001/forbidden) | Acceso denegado |
 
+En `/general/vendors` el superadministrador accede a los formularios de
+vendedores y tiendas. La cuenta vendedora administra sus propios negocios en
+`/admin/vendor/stores` (**Add Store**); después selecciona una tienda y carga
+categorías/productos desde `/admin/store/product-management/*`. El recorrido
+detallado y las limitaciones del backend local están en
+[RECORRIDO_NEGOCIO_PRODUCTOS.me](./RECORRIDO_NEGOCIO_PRODUCTOS.me).
+
 ## 3. Panel monovendedor
 
 Comparte la administración de plataforma, vendedores y tienda del panel
@@ -244,6 +251,12 @@ referidos y suscripciones.
 | `/wallet/withdraw-requests` | [http://localhost:3002/wallet/withdraw-requests](http://localhost:3002/wallet/withdraw-requests) | Retiros |
 | `/forbidden` | [http://localhost:3002/forbidden](http://localhost:3002/forbidden) | Acceso denegado |
 
+El panel monovendedor usa los mismos formularios administrativos de vendedor,
+tienda y catálogo, pero el storefront corresponde a un único negocio. El
+recorrido de alta y las operaciones todavía ausentes en Django están
+documentados en [RECORRIDO_NEGOCIO_PRODUCTOS.me](./RECORRIDO_NEGOCIO_PRODUCTOS.me)
+y [BACKEND_FALTANTES.md](./BACKEND_FALTANTES.md).
+
 ## API local
 
 El backend expone GraphQL en `/graphql` (también `/graphql/`). Las operaciones
@@ -251,6 +264,12 @@ locales de autenticación incluyen `ownerLogin`, `ownerSession`, `login`,
 `createUser`, `restaurantLogin`, `riderLogin`, `emailExist` y `phoneExist`.
 El catálogo ofrece descubrimiento, categorías monovendedor, configuración
 pública, banners y consultas de restaurantes.
+Los formularios de los paneles usan mutaciones GraphQL para crear/editar
+vendedores, tiendas, categorías y productos, pero esas mutaciones no están
+implementadas en el esquema Django local. Para el estado por operación consulta
+[BACKEND_FALTANTES.md](./BACKEND_FALTANTES.md). El aviso de Firebase de la web
+se refiere a notificaciones push y no configura ni bloquea el catálogo; más
+detalles en [FIREBASE_Y_BACKEND.md](./FIREBASE_Y_BACKEND.md).
 
 La app web también expone `GET /api/maps/reverse-geocode`, que valida
 coordenadas y reenvía la solicitud al servicio REST configurado para el modo

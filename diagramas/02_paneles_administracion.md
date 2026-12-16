@@ -111,9 +111,17 @@ flowchart LR
 ## 3. Vendedores y tiendas
 
 Rutas: `/general/vendors`, `/general/stores`, `/admin/vendor/stores`,
-`/admin/store/profile`.
-Estado: existe modelo `Restaurant` y login demo de tienda, pero no hay CRUD de
-vendors/restaurants ni asignación segura de propietario.
+`/admin/store/profile`. Desde superadministración, `/general/vendors` muestra
+los formularios para vendedor y tienda; el vendedor también puede usar
+`/admin/vendor/stores` y el botón **Add Store**. El alta de tienda se divide en
+detalles, ubicación y horarios.
+Estado: las pantallas y mutaciones cliente existen; Django local tiene el
+modelo `Restaurant` y login demo de tienda, pero no expone el CRUD de
+vendors/restaurants ni la asignación segura de propietario. No afirmar que una
+tienda fue creada hasta confirmar que la mutación respondió correctamente.
+
+El recorrido paso a paso para operar desde la interfaz está en
+[RECORRIDO_NEGOCIO_PRODUCTOS.me](../RECORRIDO_NEGOCIO_PRODUCTOS.me).
 
 ### Secuencia
 
@@ -209,9 +217,20 @@ flowchart LR
 
 ## 5. Gestión de productos y categorías
 
-Rutas: `/admin/store/product-management/*`.
-Estado: modelos de categorías, productos, variaciones y ofertas existen; las
-mutaciones administrativas para crearlos, editarlos o borrarlos no existen.
+Rutas: `/admin/store/product-management/category` (categorías y
+subcategorías), `/food` (productos y variaciones), `/options` y `/add-ons`
+(opciones y extras), todas bajo `/admin/store/product-management/`.
+Estado: el panel cuenta con formularios y operaciones cliente para crear y
+editar categorías/productos; los modelos de categorías, productos,
+variaciones y ofertas existen en Django. Sin embargo, las mutaciones
+administrativas para crearlos, editarlos o borrarlos no están en el esquema
+Django local.
+
+Orden de uso en el panel: crear categoría, crear producto y variaciones, y
+asociar opciones/complementos. El inventario de pantallas no equivale a
+persistencia: verificar tanto la respuesta de la mutación como la consulta del
+catálogo público. Véase
+[RECORRIDO_NEGOCIO_PRODUCTOS.me](../RECORRIDO_NEGOCIO_PRODUCTOS.me).
 
 ### Secuencia
 
