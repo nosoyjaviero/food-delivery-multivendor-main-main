@@ -12,7 +12,6 @@ import { WebSocketLink } from "@apollo/client/link/ws";
 import { getMainDefinition } from "@apollo/client/utilities";
 
 import { StoreEnvironment } from "@/environment";
-import * as SecureStore from "expo-secure-store";
 import { onError } from "@apollo/client/link/error";
 import { router } from "expo-router";
 import { DefinitionNode, FragmentDefinitionNode } from "graphql";
@@ -22,6 +21,10 @@ import AsyncStorage from "@react-native-async-storage/async-storage";
 import PublicAccessTokenService, {
   STORE_PUBLIC_ACCESS_USER_AGENT,
 } from "../services/public-access-token.service";
+import {
+  deleteSecureItem,
+  getSecureItem,
+} from "@/lib/services/secure-storage";
 
 let isAuthRedirecting = false;
 
@@ -53,8 +56,8 @@ async function handleInvalidSession(
 
   try {
     await Promise.all([
-      SecureStore.deleteItemAsync(tokenKey),
-      SecureStore.deleteItemAsync(storeIdKey),
+      deleteSecureItem(tokenKey),
+      deleteSecureItem(storeIdKey),
     ]);
     router.replace("/(un-protected)/login");
   } finally {
@@ -88,7 +91,7 @@ const setupApollo = ({
       lazy: true,
       timeout: 30000,
       connectionParams: async () => {
-        const token = await SecureStore.getItemAsync(tokenKey);
+        const token = await getSecureItem(tokenKey);
         const locale = (await AsyncStorage.getItem("lang")) || "en";
         if (isExpiredJwt(token)) {
           await handleInvalidSession(tokenKey, storeIdKey);
@@ -126,7 +129,7 @@ const setupApollo = ({
   const request = async (operation: Operation) => {
     const skipPublicAuth =
       operation.getContext().headers?.["x-skip-public-auth"];
-    const token = await SecureStore.getItemAsync(tokenKey);
+    const token = await getSecureItem(tokenKey);
     const locale = (await AsyncStorage.getItem("lang")) || "en";
     if (isExpiredJwt(token)) {
       await handleInvalidSession(tokenKey, storeIdKey);

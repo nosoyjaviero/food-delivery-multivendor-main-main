@@ -25,7 +25,7 @@ export async function GET(request: NextRequest) {
   }
 
   const target = new URL(
-    "maps/reverse-geocode",
+    "api/maps/reverse-geocode",
     getModeEnvironment(mode).restUrl,
   );
   target.searchParams.set("latitude", String(latitude));

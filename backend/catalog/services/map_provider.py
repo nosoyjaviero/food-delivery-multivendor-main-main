@@ -171,6 +171,66 @@ def search_places(query):
     return result
 
 
+def reverse_geocode(latitude, longitude, language="en"):
+    latitude, longitude = _validated_point(latitude, longitude)
+    language = (language or "en").strip()
+    if not 2 <= len(language) <= 35:
+        raise ValueError("Language must contain between 2 and 35 characters.")
+
+    if settings.MAPS_MODE == "mock":
+        return {
+            "status": "OK",
+            "errorMessage": None,
+            "formattedAddress": f"{latitude:.6f}, {longitude:.6f}",
+            "city": None,
+        }
+
+    cache_key = _cache_key(
+        "reverse",
+        f"{latitude:.6f}:{longitude:.6f}:{language.casefold()}",
+    )
+    cached = cache.get(cache_key)
+    if cached is not None:
+        return cached
+
+    _wait_for_nominatim()
+    url = "https://nominatim.openstreetmap.org/reverse?" + urlencode(
+        {
+            "lat": latitude,
+            "lon": longitude,
+            "format": "jsonv2",
+            "addressdetails": 1,
+            "accept-language": language,
+        }
+    )
+    response = _fetch_json(url)
+    if not isinstance(response, dict):
+        raise MapProviderError("The public geocoder returned an unexpected response.")
+
+    address = response.get("address")
+    if not isinstance(address, dict):
+        address = {}
+    city = next(
+        (
+            address.get(key)
+            for key in ("city", "town", "village", "municipality", "county")
+            if isinstance(address.get(key), str) and address.get(key)
+        ),
+        None,
+    )
+    formatted_address = response.get("display_name")
+    if not isinstance(formatted_address, str) or not formatted_address:
+        formatted_address = None
+    result = {
+        "status": "OK" if formatted_address else "ZERO_RESULTS",
+        "errorMessage": None,
+        "formattedAddress": formatted_address or None,
+        "city": city,
+    }
+    cache.set(cache_key, result, timeout=86_400)
+    return result
+
+
 def _mock_route(start, end, vehicle_type):
     straight_distance_km = _haversine_km(start, end)
     route_distance_m = straight_distance_km * 1.25 * 1000

@@ -142,6 +142,10 @@ repositorio todavía no guarda tokens ni envía push; estos campos configuran el
 cliente, pero las notificaciones no estarán completas hasta implementar ese
 flujo en el backend.
 
+Con los campos Firebase vacíos, la web omite la inicialización de notificaciones
+sin mostrar una advertencia en la consola. Una configuración parcial se reporta
+como error porque dejaría desactivadas las notificaciones de primer plano.
+
 ## Alternativa económica a Firebase
 
 Para este código, la opción con menos costo de migración es continuar con el

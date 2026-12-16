@@ -53,8 +53,9 @@ const AppLinks = () => {
         <button onClick={() => handleButtonClick(PlayStoreLink)}>
           <Image
             alt={t("google_play_store_link")}
-            width={130}
-            height={130}
+            width={563}
+            height={168}
+            style={{ width: 130, height: "auto" }}
             src={
               "https://images.ctfassets.net/23u853certza/1Djo4jOj0doR5PfWVzj9O6/d52acac7f94db66263f5ad9e01c41c82/google-play-badge.png"
             }

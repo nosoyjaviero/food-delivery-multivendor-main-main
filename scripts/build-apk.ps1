@@ -7,6 +7,235 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+$PSNativeCommandUseErrorActionPreference = $false
+
+function Invoke-CapturedProcess {
+  param(
+    [Parameter(Mandatory = $true)]
+    [string]$FilePath,
+    [string[]]$Arguments = @(),
+    [string[]]$InputLines = @(),
+    [switch]$RawArguments
+  )
+
+  $startInfo = New-Object System.Diagnostics.ProcessStartInfo
+  $startInfo.FileName = $FilePath
+  if ($RawArguments) {
+    $startInfo.Arguments = $Arguments -join ' '
+  } else {
+    $startInfo.Arguments = ($Arguments | ForEach-Object {
+        '"' + $_.Replace('"', '\"') + '"'
+      }) -join ' '
+  }
+  $startInfo.UseShellExecute = $false
+  $startInfo.CreateNoWindow = $true
+  $startInfo.RedirectStandardOutput = $true
+  $startInfo.RedirectStandardError = $true
+  $startInfo.RedirectStandardInput = $true
+
+  $process = New-Object System.Diagnostics.Process
+  $process.StartInfo = $startInfo
+  if (-not $process.Start()) {
+    throw "No se pudo iniciar '$FilePath'."
+  }
+
+  $stdoutTask = $process.StandardOutput.ReadToEndAsync()
+  $stderrTask = $process.StandardError.ReadToEndAsync()
+  foreach ($line in $InputLines) {
+    $process.StandardInput.WriteLine($line)
+  }
+  $process.StandardInput.Close()
+  $process.WaitForExit()
+
+  $result = [pscustomobject]@{
+    ExitCode = $process.ExitCode
+    Output   = @($stdoutTask.GetAwaiter().GetResult(), $stderrTask.GetAwaiter().GetResult()) -join [Environment]::NewLine
+  }
+  $process.Dispose()
+  return $result
+}
+
+function Invoke-SdkManager {
+  param(
+    [Parameter(Mandatory = $true)]
+    [string]$SdkManagerPath,
+    [Parameter(Mandatory = $true)]
+    [string]$SdkRoot,
+    [Parameter(Mandatory = $true)]
+    [string[]]$SdkArguments,
+    [string[]]$InputLines = @()
+  )
+
+  $command = '""{0}" "--sdk_root={1}" {2}"' -f
+    $SdkManagerPath,
+    $SdkRoot,
+    (($SdkArguments | ForEach-Object { '"' + $_.Replace('"', '\"') + '"' }) -join ' ')
+  $commandArguments = @('/d /s /c ' + $command)
+  $result = Invoke-CapturedProcess -FilePath $env:ComSpec -Arguments $commandArguments -InputLines $InputLines -RawArguments
+  if ($result.Output) {
+    Write-Host $result.Output
+  }
+  if ($result.ExitCode -ne 0) {
+    throw "Android SDK Manager termino con codigo $($result.ExitCode). Revisa la salida anterior."
+  }
+}
+
+function Find-Jdk17Home {
+  $javaCandidates = [System.Collections.Generic.List[string]]::new()
+  if ($env:JAVA_HOME) {
+    $javaCandidates.Add((Join-Path $env:JAVA_HOME 'bin\java.exe'))
+  }
+  $javaCommand = Get-Command java.exe -ErrorAction SilentlyContinue
+  if ($javaCommand) {
+    $javaCandidates.Add($javaCommand.Source)
+  }
+
+  foreach ($installationRoot in @(
+      (Join-Path $env:ProgramFiles 'Eclipse Adoptium'),
+      (Join-Path $env:ProgramFiles 'Microsoft'),
+      (Join-Path $env:LOCALAPPDATA 'Programs\Eclipse Adoptium'),
+      (Join-Path $env:LOCALAPPDATA 'Programs\Microsoft')
+    )) {
+    if (Test-Path -LiteralPath $installationRoot -PathType Container) {
+      Get-ChildItem -LiteralPath $installationRoot -Directory -ErrorAction SilentlyContinue |
+        Where-Object { $_.Name -match 'jdk-?17|17.*jdk' } |
+        ForEach-Object { $javaCandidates.Add((Join-Path $_.FullName 'bin\java.exe')) }
+    }
+  }
+
+  foreach ($candidate in ($javaCandidates | Select-Object -Unique)) {
+    if (-not (Test-Path -LiteralPath $candidate -PathType Leaf)) {
+      continue
+    }
+    $versionResult = Invoke-CapturedProcess -FilePath $candidate -Arguments @('-version')
+    if ($versionResult.ExitCode -eq 0 -and $versionResult.Output -match 'version "17(?:\.|")') {
+      $home = Split-Path (Split-Path $candidate -Parent) -Parent
+      if (Test-Path -LiteralPath (Join-Path $home 'bin\javac.exe') -PathType Leaf) {
+        return $home
+      }
+    }
+  }
+  return $null
+}
+
+function Install-Jdk17 {
+  $jdkHome = Find-Jdk17Home
+  if ($jdkHome) {
+    return $jdkHome
+  }
+
+  $wingetCommand = Get-Command winget.exe -ErrorAction SilentlyContinue
+  if (-not $wingetCommand) {
+    throw 'No se encontro JDK 17 y winget no esta disponible. Instala Eclipse Temurin JDK 17 y vuelve a elegir la opcion del APK.'
+  }
+
+  Write-Host 'No se encontro un JDK 17 completo. Instalando Eclipse Temurin JDK 17 con winget...'
+  $installResult = Invoke-CapturedProcess -FilePath $wingetCommand.Source -Arguments @(
+    'install',
+    '--exact',
+    '--id',
+    'EclipseAdoptium.Temurin.17.JDK',
+    '--silent',
+    '--accept-source-agreements',
+    '--accept-package-agreements'
+  )
+  if ($installResult.Output) {
+    Write-Host $installResult.Output
+  }
+  if ($installResult.ExitCode -ne 0) {
+    throw "No se pudo instalar JDK 17 con winget (codigo $($installResult.ExitCode))."
+  }
+
+  $jdkHome = Find-Jdk17Home
+  if (-not $jdkHome) {
+    throw 'winget termino, pero no se pudo detectar un JDK 17 con javac.exe. Cierra y vuelve a abrir el lanzador e intenta otra vez.'
+  }
+  return $jdkHome
+}
+
+function Install-AndroidSdkRequirements {
+  $sdkCandidates = @(
+    $env:ANDROID_SDK_ROOT,
+    $env:ANDROID_HOME,
+    (Join-Path $env:LOCALAPPDATA 'Android\Sdk')
+  ) | Where-Object { $_ } | Select-Object -Unique
+  $existingRoots = @($sdkCandidates | Where-Object { Test-Path -LiteralPath $_ -PathType Container })
+  $sdkRoot = $existingRoots |
+    Where-Object {
+      (Test-Path -LiteralPath (Join-Path $_ 'platforms\android-36\android.jar')) -and
+      (Test-Path -LiteralPath (Join-Path $_ 'cmdline-tools\latest\bin\sdkmanager.bat'))
+    } |
+    Select-Object -First 1
+  if (-not $sdkRoot) {
+    $sdkRoot = $existingRoots |
+      Where-Object { Test-Path -LiteralPath (Join-Path $_ 'cmdline-tools\latest\bin\sdkmanager.bat') } |
+      Select-Object -First 1
+  }
+  if (-not $sdkRoot) {
+    $sdkRoot = $existingRoots | Select-Object -First 1
+  }
+  if (-not $sdkRoot) {
+    $sdkRoot = Join-Path $env:LOCALAPPDATA 'Android\Sdk'
+    New-Item -ItemType Directory -Path $sdkRoot -Force | Out-Null
+  }
+
+  $sdkManager = Join-Path $sdkRoot 'cmdline-tools\latest\bin\sdkmanager.bat'
+  if (-not (Test-Path -LiteralPath $sdkManager -PathType Leaf)) {
+    $downloadUrl = 'https://dl.google.com/android/repository/commandlinetools-win-11076708_latest.zip'
+    $temporaryDirectory = Join-Path $env:TEMP ('enatega-android-tools-' + [guid]::NewGuid().ToString('N'))
+    $archivePath = Join-Path $temporaryDirectory 'commandlinetools.zip'
+    $extractPath = Join-Path $temporaryDirectory 'extracted'
+    try {
+      New-Item -ItemType Directory -Path $extractPath -Force | Out-Null
+      Write-Host 'Descargando Android Command-line Tools oficiales de Google...'
+      Invoke-WebRequest -Uri $downloadUrl -OutFile $archivePath -UseBasicParsing
+      Expand-Archive -LiteralPath $archivePath -DestinationPath $extractPath -Force
+
+      $downloadedTools = Join-Path $extractPath 'cmdline-tools'
+      if (-not (Test-Path -LiteralPath (Join-Path $downloadedTools 'bin\sdkmanager.bat') -PathType Leaf)) {
+        throw 'El paquete descargado no contiene cmdline-tools\bin\sdkmanager.bat.'
+      }
+      $targetTools = Join-Path $sdkRoot 'cmdline-tools\latest'
+      if (Test-Path -LiteralPath $targetTools) {
+        $backupTools = $targetTools + '.incomplete-' + [guid]::NewGuid().ToString('N')
+        Move-Item -LiteralPath $targetTools -Destination $backupTools
+      }
+      New-Item -ItemType Directory -Path (Split-Path $targetTools -Parent) -Force | Out-Null
+      Move-Item -LiteralPath $downloadedTools -Destination $targetTools
+      $sdkManager = Join-Path $targetTools 'bin\sdkmanager.bat'
+    } finally {
+      if (Test-Path -LiteralPath $temporaryDirectory) {
+        Remove-Item -LiteralPath $temporaryDirectory -Recurse -Force
+      }
+    }
+  }
+
+  $requiredSdkPaths = @(
+    'platforms\android-36\android.jar',
+    'build-tools\36.0.0\aapt.exe',
+    'build-tools\36.0.0\apksigner.bat',
+    'platform-tools\adb.exe'
+  )
+  $missingSdkPaths = @($requiredSdkPaths | Where-Object { -not (Test-Path -LiteralPath (Join-Path $sdkRoot $_) -PathType Leaf) })
+  if ($missingSdkPaths.Count -gt 0) {
+    $licenseAnswers = @('y') * 100
+    Write-Host 'Aceptando las licencias del Android SDK para esta cuenta de Windows...'
+    Invoke-SdkManager -SdkManagerPath $sdkManager -SdkRoot $sdkRoot -SdkArguments @('--licenses') -InputLines $licenseAnswers
+    Write-Host 'Instalando Android SDK Platform 36, Build Tools 36.0.0 y Platform Tools...'
+    Invoke-SdkManager -SdkManagerPath $sdkManager -SdkRoot $sdkRoot -SdkArguments @(
+      'platforms;android-36',
+      'build-tools;36.0.0',
+      'platform-tools'
+    )
+  }
+
+  foreach ($relativePath in $requiredSdkPaths) {
+    if (-not (Test-Path -LiteralPath (Join-Path $sdkRoot $relativePath) -PathType Leaf)) {
+      throw "Android SDK Manager termino, pero sigue faltando '$relativePath' en '$sdkRoot'."
+    }
+  }
+  return $sdkRoot
+}
 
 if ($App -ne 'customer' -and $VendorMode -ne 'MULTI') {
   Write-Error 'El modo monovendedor solo se admite para la app de cliente.'
@@ -41,53 +270,46 @@ if ($freeSpaceGb -lt 12) {
   $issues.Add(('{0} solo tiene {1:N2} GB libres; libera al menos 12 GB antes de compilar para no dejar una compilacion incompleta.' -f $drive.Name, $freeSpaceGb))
 }
 
-$javaPath = $null
-if ($env:JAVA_HOME) {
-  $javaPath = Join-Path $env:JAVA_HOME 'bin\java.exe'
-}
-if (-not $javaPath -or -not (Test-Path -LiteralPath $javaPath)) {
-  $javaCommand = Get-Command java.exe -ErrorAction SilentlyContinue
-  if ($javaCommand) {
-    $javaPath = $javaCommand.Source
-  }
-}
-
 $javaHome = $null
-if (-not $javaPath -or -not (Test-Path -LiteralPath $javaPath)) {
-  $issues.Add('Falta un JDK 17. Instala JDK 17 y configura JAVA_HOME; Node/Expo no sustituyen Java.')
-} else {
-  $javaVersion = (& $javaPath -version 2>&1 | Out-String)
-  if ($javaVersion -notmatch 'version "17(?:\.|")') {
-    $issues.Add("El APK requiere JDK 17. Java detectado: $($javaVersion.Trim())")
-  } else {
-    $javaHome = Split-Path (Split-Path $javaPath -Parent) -Parent
-    if (-not (Test-Path -LiteralPath (Join-Path $javaHome 'bin\javac.exe'))) {
-      $issues.Add('Se encontro Java, pero no javac. Instala el JDK completo, no solo el JRE.')
-    }
+$sdkRoot = $null
+if ($freeSpaceGb -ge 12) {
+  try {
+    $javaHome = Install-Jdk17
+  } catch {
+    $issues.Add($_.Exception.Message)
   }
+
+  if ($javaHome) {
+    $env:JAVA_HOME = $javaHome
+    $env:PATH = (Join-Path $javaHome 'bin') + [IO.Path]::PathSeparator + $env:PATH
+    try {
+      $sdkRoot = Install-AndroidSdkRequirements
+    } catch {
+      $issues.Add($_.Exception.Message)
+    }
+  } else {
+    $issues.Add('No se preparo Android SDK porque se necesita JDK 17 para ejecutar su instalador. Vuelve a elegir la opcion despues de instalar Java.')
+  }
+} else {
+  $issues.Add('Se omitio la instalacion de JDK y Android SDK porque el disco del proyecto tiene menos de 12 GB libres.')
 }
 
-$sdkCandidates = @(
-  $env:ANDROID_SDK_ROOT,
-  $env:ANDROID_HOME,
-  (Join-Path $env:LOCALAPPDATA 'Android\Sdk')
-) | Where-Object { $_ } | Select-Object -Unique
-$sdkRoot = $sdkCandidates | Where-Object { Test-Path -LiteralPath $_ -PathType Container } | Select-Object -First 1
-if (-not $sdkRoot) {
-  $issues.Add('Falta Android SDK. Instala Android Studio/SDK Manager y configura ANDROID_HOME y ANDROID_SDK_ROOT.')
-} else {
-  $requiredSdkPaths = @(
-    'platforms\android-36\android.jar',
-    'build-tools\36.0.0\aapt.exe',
-    'build-tools\36.0.0\apksigner.bat',
-    'platform-tools\adb.exe',
-    'cmdline-tools\latest\bin\sdkmanager.bat'
-  )
-  foreach ($relativePath in $requiredSdkPaths) {
-    if (-not (Test-Path -LiteralPath (Join-Path $sdkRoot $relativePath))) {
-      $issues.Add("Falta Android SDK: $relativePath")
-    }
+if ($sdkRoot) {
+  $env:ANDROID_HOME = $sdkRoot
+  $env:ANDROID_SDK_ROOT = $sdkRoot
+}
+if ($javaHome) {
+  $env:JAVA_HOME = $javaHome
+  $env:PATH = (Join-Path $javaHome 'bin') + [IO.Path]::PathSeparator + $env:PATH
+}
+
+if ($issues.Count -gt 0) {
+  Write-Host ''
+  Write-Host 'No se inicio la compilacion. Corrige estos requisitos:'
+  foreach ($issue in $issues) {
+    Write-Host " - $issue"
   }
+  exit 1
 }
 
 $expoCommand = Join-Path $appDirectory 'node_modules\.bin\expo.cmd'
@@ -171,19 +393,6 @@ if ($expoConfig) {
       $issues.Add("google-services.json no es JSON valido: $($_.Exception.Message)")
     }
   }
-}
-
-if ($issues.Count -gt 0) {
-  Write-Host ''
-  Write-Host 'No se inicio la compilacion. Corrige estos requisitos:'
-  foreach ($issue in $issues) {
-    Write-Host " - $issue"
-  }
-  if (-not $sdkRoot) {
-    Write-Host ' En Android Studio instala Android SDK Platform 36, Build Tools 36.0.0, Platform Tools y Command-line Tools (latest).'
-    Write-Host ' Acepta las licencias desde SDK Manager. Gradle indicara si hace falta una version especifica de NDK.'
-  }
-  exit 1
 }
 
 $env:JAVA_HOME = $javaHome

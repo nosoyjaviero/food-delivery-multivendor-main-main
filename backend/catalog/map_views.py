@@ -6,6 +6,7 @@ from .services.map_provider import (
     MapProviderError,
     get_map_config,
     get_route,
+    reverse_geocode,
     search_places,
 )
 from .services.rider_dispatch import RiderCandidate, rank_rider_candidates
@@ -26,6 +27,36 @@ def map_search(request):
         return JsonResponse({"error": str(error)}, status=502)
 
     return JsonResponse(result)
+
+
+@require_GET
+def map_reverse_geocode(request):
+    try:
+        result = reverse_geocode(
+            request.GET.get("latitude"),
+            request.GET.get("longitude"),
+            request.GET.get("language", "en"),
+        )
+    except ValueError as error:
+        return JsonResponse(
+            {
+                "success": False,
+                "error": {"code": "INVALID_COORDINATES", "message": str(error)},
+                "data": None,
+            },
+            status=400,
+        )
+    except MapProviderError as error:
+        return JsonResponse(
+            {
+                "success": False,
+                "error": {"code": "GEOCODER_UNAVAILABLE", "message": str(error)},
+                "data": None,
+            },
+            status=502,
+        )
+
+    return JsonResponse({"success": True, "error": None, "data": result})
 
 
 @require_GET

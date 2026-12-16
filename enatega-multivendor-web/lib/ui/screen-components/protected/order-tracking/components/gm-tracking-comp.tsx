@@ -12,6 +12,7 @@ import {
   trimPolylineToRider,
 } from "@/lib/utils/methods/order-eta";
 import { useTheme } from "@/lib/providers/ThemeProvider";
+import { configureMapLibreWorker } from "@/lib/utils/configureMapLibreWorker";
 
 interface MapTrackingProps {
   destination: { lat: number; lng: number };
@@ -69,6 +70,7 @@ function MapTrackingComponent({
 
   useEffect(() => {
     if (!containerRef.current || mapRef.current) return undefined;
+    configureMapLibreWorker();
     const map = new maplibregl.Map({
       container: containerRef.current,
       style: theme === "dark" ? DARK_STYLE : LIGHT_STYLE,

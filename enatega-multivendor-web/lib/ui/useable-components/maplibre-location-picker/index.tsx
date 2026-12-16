@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import * as maplibregl from "maplibre-gl";
 import "maplibre-gl/dist/maplibre-gl.css";
 import { useTheme } from "@/lib/providers/ThemeProvider";
+import { configureMapLibreWorker } from "@/lib/utils/configureMapLibreWorker";
 
 const LIGHT_STYLE = "https://tiles.openfreemap.org/styles/liberty";
 const DARK_STYLE = "https://tiles.openfreemap.org/styles/dark";
@@ -34,6 +35,7 @@ export default function MapLibreLocationPicker({
 
   useEffect(() => {
     if (!containerRef.current) return undefined;
+    configureMapLibreWorker();
     const map = new maplibregl.Map({
       container: containerRef.current,
       style: theme === "dark" ? DARK_STYLE : LIGHT_STYLE,

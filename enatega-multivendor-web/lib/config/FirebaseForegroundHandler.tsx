@@ -18,17 +18,24 @@ export default function FirebaseForegroundHandler() {
   } = useConfig();
 
   useEffect(() => {
-    // Ensure all required keys are present
-    const isReady =
-      FIREBASE_KEY &&
-      FIREBASE_AUTH_DOMAIN &&
-      FIREBASE_PROJECT_ID &&
-      FIREBASE_STORAGE_BUCKET &&
-      FIREBASE_MSG_SENDER_ID &&
-      FIREBASE_APP_ID;
+    const firebaseValues = [
+      FIREBASE_KEY,
+      FIREBASE_AUTH_DOMAIN,
+      FIREBASE_PROJECT_ID,
+      FIREBASE_STORAGE_BUCKET,
+      FIREBASE_MSG_SENDER_ID,
+      FIREBASE_APP_ID,
+    ];
+    const configuredValues = firebaseValues.filter(
+      (value) => typeof value === "string" && value.trim().length > 0,
+    );
 
-    if (!isReady) {
-      console.warn("⚠️ Firebase config not ready yet.");
+    if (configuredValues.length !== firebaseValues.length) {
+      if (configuredValues.length > 0) {
+        console.error(
+          "Firebase foreground notifications are disabled because the Firebase web configuration is incomplete.",
+        );
+      }
       return;
     }
 

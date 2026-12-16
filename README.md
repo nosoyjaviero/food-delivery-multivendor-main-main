@@ -130,11 +130,13 @@ For Expo apps, use a supported Node.js LTS release; avoid experimental Node.js r
 
 Run `Iniciar-Enatega.bat` from the repository root:
 
-- Options `8`, `9`, and `A` open the customer, rider, and store apps in a browser.
+- In local mode, options `8`, `9`, and `A` open the customer, rider, and store apps in a browser.
+- App and backend launch options let you choose local or temporary internet access. See [the local and internet access guide](./GUIA_ACCESO_LOCAL_Y_DESDE_INTERNET.md) for URLs, requirements, and security notes.
 - Options `B`, `C`, and `D` build a standalone local Android APK for each app. These builds use Gradle directly and do not require an Expo/EAS login.
 - Option `E` removes only regenerable project dependencies/build caches. It preserves source files, `.env` files, APKs, the Android SDK, and Docker database volumes; it asks for the exact word `BORRAR` before deleting anything.
+- Option `J` is a direct shortcut for remote Rider development. Other app options can also be started in internet mode; publishing either admin panel requires an additional confirmation.
 
-Local APK builds require JDK 17, Android SDK Platform 36, Build Tools 36.0.0, Platform Tools, Command-line Tools, valid app-specific `google-services.json`, and at least 12 GB free on the project drive. The launcher reports missing requirements and checks the Expo config, package compatibility, Firebase package ID, APK signature, and Android package name before declaring success. Install SDK components with Android Studio's SDK Manager and accept its licenses; the build does not install large Android SDK packages automatically.
+Local APK builds require Node.js LTS, JDK 17, Android SDK Platform 36, Build Tools 36.0.0, Platform Tools, valid app-specific `google-services.json`, and at least 12 GB free on the project drive. The launcher installs Node.js LTS and Eclipse Temurin JDK 17 with `winget` when missing, then options `B`, `C`, and `D` download Google's Android command-line tools and install the required SDK components and licenses. This requires an Internet connection and may show a Windows permission prompt. The launcher also checks the Expo config, package compatibility, Firebase package ID, APK signature, and Android package name before declaring success.
 
 An Expo account/project ID is not required for local Gradle builds. For EAS cloud builds under a different account, configure `owner`, `slug`, `extra.eas.projectId`, and the matching `updates.url` for a project owned by that account. Do not remove or guess those IDs to fix a local build.
 

@@ -44,6 +44,7 @@ export const ConfigurationProvider = ({
     : sharedConfiguration;
 
   const configuredGoogleClientId = sharedConfiguration.webClientID;
+  const GOOGLE_MAPS_KEY = process.env.NEXT_PUBLIC_GOOGLE_MAPS_API_KEY || "";
   const GOOGLE_CLIENT_ID = GOOGLE_WEB_CLIENT_ID_REGEX.test(
     configuredGoogleClientId ?? "",
   )
@@ -77,6 +78,7 @@ export const ConfigurationProvider = ({
   return (
     <ConfigurationContext.Provider
       value={{
+        GOOGLE_MAPS_KEY,
         GOOGLE_CLIENT_ID,
         STRIPE_PUBLIC_KEY,
         PAYPAL_KEY,

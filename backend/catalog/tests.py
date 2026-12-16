@@ -43,6 +43,57 @@ class MapApiTests(SimpleTestCase):
         )
 
     @override_settings(MAPS_MODE="mock")
+    def test_mock_reverse_geocode_returns_coordinates_without_external_services(self):
+        response = self.client.get(
+            "/api/maps/reverse-geocode",
+            {"latitude": "8.6295", "longitude": "-83.1576"},
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.json()["success"])
+        self.assertEqual(
+            response.json()["data"]["formattedAddress"],
+            "8.629500, -83.157600",
+        )
+        self.assertIsNone(response.json()["data"]["city"])
+
+    @override_settings(MAPS_MODE="mock")
+    def test_reverse_geocode_rejects_invalid_coordinates(self):
+        response = self.client.get(
+            "/api/maps/reverse-geocode",
+            {"latitude": "91", "longitude": "0"},
+        )
+
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.json()["error"]["code"], "INVALID_COORDINATES")
+
+    @override_settings(MAPS_MODE="public")
+    @patch(
+        "catalog.services.map_provider._fetch_json",
+        return_value={
+            "display_name": "San José, Costa Rica",
+            "address": {"city": "San José"},
+        },
+    )
+    def test_public_reverse_geocode_returns_address_and_city(self, fetch):
+        response = self.client.get(
+            "/api/maps/reverse-geocode",
+            {
+                "latitude": "9.9325",
+                "longitude": "-84.0796",
+                "language": "es",
+            },
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            response.json()["data"]["formattedAddress"],
+            "San José, Costa Rica",
+        )
+        self.assertEqual(response.json()["data"]["city"], "San José")
+        self.assertIn("accept-language=es", fetch.call_args.args[0])
+
+    @override_settings(MAPS_MODE="mock")
     def test_mock_route_supports_each_vehicle_and_returns_geojson_order(self):
         routes = []
         for vehicle_type in ("bicycle", "motorbike", "car"):

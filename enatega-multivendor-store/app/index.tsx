@@ -1,5 +1,4 @@
 import { useRouter } from "expo-router";
-import * as SecureStore from "expo-secure-store";
 import { useCallback, useEffect, useRef } from "react";
 import Constants from "expo-constants";
 
@@ -8,6 +7,7 @@ import useNotification from "@/lib/hooks/useNotification";
 import { ROUTES } from "@/lib/utils/constants";
 import SpinnerComponent from "@/lib/ui/useable-components/spinner";
 import { getStoreId } from "@/lib/services";
+import { getSecureItem } from "@/lib/services/secure-storage";
 import { useStoreMode } from "@/lib/context/global/store-mode.context";
 
 function App() {
@@ -23,7 +23,7 @@ function App() {
   } = useNotification();
 
   const init = useCallback(async () => {
-    const token = await SecureStore.getItemAsync(tokenKey);
+    const token = await getSecureItem(tokenKey);
     const storeId = await getStoreId(storeIdKey);
 
     if (token && storeId) {

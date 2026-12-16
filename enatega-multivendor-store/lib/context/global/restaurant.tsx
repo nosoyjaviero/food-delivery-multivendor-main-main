@@ -16,7 +16,6 @@ import React, {
 } from "react";
 
 import AsyncStorage from "@react-native-async-storage/async-storage";
-import * as SecureStore from "expo-secure-store";
 import { AppState } from "react-native";
 
 // API
@@ -25,7 +24,7 @@ import {
   GET_ORDERS_SINGLE_VENDOR,
 } from "@/lib/apollo/queries/orders";
 import { SUBSCRIBE_PLACE_ORDER } from "@/lib/apollo/subscriptions";
-import { getStoreId } from "@/lib/services";
+import { getSecureItem, getStoreId } from "@/lib/services";
 import { IRestaurantProviderProps } from "@/lib/utils/interfaces";
 import { IOrder } from "@/lib/utils/interfaces/order.interface";
 import { useStoreMode } from "@/lib/context/global/store-mode.context";
@@ -113,7 +112,7 @@ const Provider = ({ children }: IRestaurantProviderProps) => {
   useEffect(() => {
     async function GetToken() {
       try {
-        const result = await SecureStore.getItemAsync("notification-token");
+        const result = await getSecureItem("notification-token");
         if (result) {
           setNotificationToken(JSON.parse(result));
         } else {

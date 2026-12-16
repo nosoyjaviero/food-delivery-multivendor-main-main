@@ -15,7 +15,11 @@ import { IAuthContext, IAuthProviderProps } from "@/lib/utils/interfaces";
 // Expo
 import * as Localization from "expo-localization";
 import { router } from "expo-router";
-import * as SecureStore from "expo-secure-store";
+import {
+  deleteSecureItem,
+  getSecureItem,
+  setSecureItem,
+} from "@/lib/services/secure-storage";
 
 // I18n
 import { setAppLanguage } from "@/i18next";
@@ -36,7 +40,7 @@ export const AuthProvider: React.FC<IAuthProviderProps> = ({
 
   const setTokenAsync = useCallback(
     async (token: string) => {
-      await SecureStore.setItemAsync(tokenKey, token);
+      await setSecureItem(tokenKey, token);
       await client.clearStore();
       setToken(token);
     },
@@ -76,7 +80,7 @@ export const AuthProvider: React.FC<IAuthProviderProps> = ({
     try {
       await Promise.all([
         client.clearStore(),
-        SecureStore.deleteItemAsync(tokenKey),
+        deleteSecureItem(tokenKey),
         removeItem(storeIdKey),
       ]);
 
@@ -89,7 +93,7 @@ export const AuthProvider: React.FC<IAuthProviderProps> = ({
 
   const checkAuth = useCallback(async () => {
     try {
-      const token = await SecureStore.getItemAsync(tokenKey);
+      const token = await getSecureItem(tokenKey);
       const storeId = await getStoreId(storeIdKey);
 
       if (!storeId || !token) {

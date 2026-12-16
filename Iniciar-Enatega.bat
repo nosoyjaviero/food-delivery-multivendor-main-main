@@ -5,6 +5,10 @@ title Iniciar Enatega
 
 :menu
 set "APP_WEB_MODE="
+set "APP_PORT="
+set "APP_VENDOR_MODE="
+set "APP_IS_WEB=false"
+set "APP_IS_ADMIN=false"
 set "APP_NEXT_DIST_DIR="
 set "APK_VENDOR_MODE="
 set "NEXT_PUBLIC_VENDOR_MODE="
@@ -13,6 +17,7 @@ set "NEXT_PUBLIC_SINGLE_VENDOR_SERVER_URL="
 set "NEXT_PUBLIC_SINGLE_VENDOR_WS_SERVER_URL="
 set "NEXT_PUBLIC_SINGLE_VENDOR_REST_URL="
 set "NEXT_PUBLIC_SINGLE_VENDOR_ENABLED="
+set "APP_WEB_STARTED="
 cls
 echo ========================================
 echo         INICIAR ENATEGA
@@ -24,7 +29,7 @@ echo  3. Panel monovendedor
 echo  4. Aplicacion de tienda (Expo)
 echo  5. App de cliente multivendedor (Expo)
 echo  6. App de repartidor (Expo)
-echo  7. Iniciar backend local (Django)
+echo  7. Iniciar backend (Django)
 echo  8. App de cliente multivendedor en navegador
 echo  9. App de repartidor en navegador
 echo  A. App de tienda en navegador
@@ -36,10 +41,12 @@ echo  F. App de cliente monovendedor (Expo)
 echo  G. App de cliente monovendedor en navegador
 echo  H. Generar APK local de cliente monovendedor
 echo  I. Web de pedidos monovendedor
+echo  J. Prueba remota de repartidor (Cloudflare)
 echo  0. Salir
 echo.
-choice /C 123456789ABCDEFGHI0 /N /M "Selecciona una opcion: "
-if errorlevel 19 exit /b 0
+choice /C 123456789ABCDEFGHIJ0 /N /M "Selecciona una opcion: "
+if errorlevel 20 exit /b 0
+if errorlevel 19 goto rider_remote
 if errorlevel 18 goto single_web
 if errorlevel 17 goto customer_single_apk
 if errorlevel 16 goto customer_single_web
@@ -61,6 +68,8 @@ if errorlevel 1 goto web
 goto menu
 
 :backend
+choice /C LI /N /M "Iniciar backend en modo [L]ocal o por [I]nternet? "
+if errorlevel 2 goto backend_remote
 if not exist "%~dp0backend\start.bat" (
     echo.
     echo No se encontro backend\start.bat.
@@ -74,9 +83,47 @@ echo Espera a que indique "API lista" antes de abrir un panel o app.
 pause
 goto menu
 
+:backend_remote
+if not exist "%~dp0scripts\start-app-cloudflare.ps1" (
+    echo.
+    echo No se encontro scripts\start-app-cloudflare.ps1.
+    pause
+    goto menu
+)
+powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0scripts\start-app-cloudflare.ps1" -BackendOnly
+if errorlevel 1 (
+    echo.
+    echo No se pudo publicar el backend temporalmente.
+)
+pause
+goto menu
+
+:rider_remote
+call :ensure_node
+if errorlevel 1 (
+    pause
+    goto menu
+)
+if not exist "%~dp0scripts\start-app-cloudflare.ps1" (
+    echo.
+    echo No se encontro scripts\start-app-cloudflare.ps1.
+    pause
+    goto menu
+)
+powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0scripts\start-app-cloudflare.ps1" -Module "enatega-multivendor-rider" -AppName "App de repartidor" -Port 8087 -VendorMode "TOGGLE"
+if errorlevel 1 (
+    echo.
+    echo No se pudo iniciar la prueba remota del repartidor.
+)
+pause
+goto menu
+
 :web
 set "APP_DIR=enatega-multivendor-web"
 set "APP_NAME=Web de pedidos multivendedor"
+set "APP_PORT=3000"
+set "APP_VENDOR_MODE=MULTI"
+set "APP_IS_WEB=true"
 set "NEXT_PUBLIC_VENDOR_MODE=MULTI"
 set "APP_NEXT_DIST_DIR=.next"
 set "APP_RUNTIME_BIN=next.cmd"
@@ -87,6 +134,9 @@ goto launch
 :single_web
 set "APP_DIR=enatega-multivendor-web"
 set "APP_NAME=Web de pedidos monovendedor"
+set "APP_PORT=3003"
+set "APP_VENDOR_MODE=SINGLE"
+set "APP_IS_WEB=true"
 set "NEXT_PUBLIC_VENDOR_MODE=SINGLE"
 set "NEXT_PUBLIC_SINGLE_VENDOR_SERVER_URL=http://127.0.0.1:8000/"
 set "NEXT_PUBLIC_SINGLE_VENDOR_WS_SERVER_URL=ws://127.0.0.1:8000/"
@@ -101,6 +151,10 @@ goto launch
 :multi_admin
 set "APP_DIR=enatega-multivendor-admin"
 set "APP_NAME=Panel multivendedor"
+set "APP_PORT=3001"
+set "APP_VENDOR_MODE=MULTI"
+set "APP_IS_WEB=true"
+set "APP_IS_ADMIN=true"
 set "APP_RUNTIME_BIN=next.cmd"
 set "START_COMMAND=npm run dev -- --port 3001"
 set "APP_URL=http://localhost:3001"
@@ -109,6 +163,10 @@ goto launch
 :single_admin
 set "APP_DIR=enatega-singlevendor-admin"
 set "APP_NAME=Panel monovendedor"
+set "APP_PORT=3002"
+set "APP_VENDOR_MODE=SINGLE"
+set "APP_IS_WEB=true"
+set "APP_IS_ADMIN=true"
 set "APP_RUNTIME_BIN=next.cmd"
 set "START_COMMAND=npm run dev -- --port 3002"
 set "APP_URL=http://localhost:3002"
@@ -117,15 +175,19 @@ goto launch
 :store
 set "APP_DIR=enatega-multivendor-store"
 set "APP_NAME=Aplicacion de tienda"
+set "APP_PORT=8082"
+set "APP_VENDOR_MODE=TOGGLE"
 set "APP_RUNTIME_BIN=expo.cmd"
-set "START_COMMAND=npm start -- --dev-client --tunnel --clear --port 8082"
-set "APP_CONNECTION_MODE=tunnel"
+set "START_COMMAND=npm start -- --dev-client --lan --clear --port 8082"
+set "APP_CONNECTION_MODE=lan"
 set "APP_URL="
 goto launch
 
 :customer
 set "APP_DIR=enatega-multivendor-app"
 set "APP_NAME=App de cliente multivendedor"
+set "APP_PORT=8081"
+set "APP_VENDOR_MODE=MULTI"
 set "EXPO_PUBLIC_VENDOR_MODE=MULTI"
 set "APP_RUNTIME_BIN=expo.cmd"
 set "START_COMMAND=npm start -- --dev-client --lan --port 8081 --clear"
@@ -136,6 +198,8 @@ goto launch
 :customer_single
 set "APP_DIR=enatega-multivendor-app"
 set "APP_NAME=App de cliente monovendedor"
+set "APP_PORT=8088"
+set "APP_VENDOR_MODE=SINGLE"
 set "EXPO_PUBLIC_VENDOR_MODE=SINGLE"
 set "APP_RUNTIME_BIN=expo.cmd"
 set "START_COMMAND=npm start -- --dev-client --lan --port 8088 --clear"
@@ -146,6 +210,8 @@ goto launch
 :rider
 set "APP_DIR=enatega-multivendor-rider"
 set "APP_NAME=App de repartidor"
+set "APP_PORT=8087"
+set "APP_VENDOR_MODE=TOGGLE"
 set "APP_RUNTIME_BIN=expo.cmd"
 set "START_COMMAND=npm start -- --dev-client --lan --port 8087"
 set "APP_CONNECTION_MODE=lan"
@@ -155,9 +221,12 @@ goto launch
 :customer_web
 set "APP_DIR=enatega-multivendor-app"
 set "APP_NAME=App de cliente multivendedor en navegador"
+set "APP_PORT=8083"
+set "APP_VENDOR_MODE=MULTI"
+set "APP_IS_WEB=true"
 set "EXPO_PUBLIC_VENDOR_MODE=MULTI"
 set "APP_RUNTIME_BIN=expo.cmd"
-set "START_COMMAND=npm run web -- --port 8083 --no-open --clear"
+set "START_COMMAND=npm run web -- --port 8083 --clear"
 set "APP_URL=http://localhost:8083"
 set "APP_WEB_MODE=true"
 goto launch
@@ -165,9 +234,12 @@ goto launch
 :customer_single_web
 set "APP_DIR=enatega-multivendor-app"
 set "APP_NAME=App de cliente monovendedor en navegador"
+set "APP_PORT=8086"
+set "APP_VENDOR_MODE=SINGLE"
+set "APP_IS_WEB=true"
 set "EXPO_PUBLIC_VENDOR_MODE=SINGLE"
 set "APP_RUNTIME_BIN=expo.cmd"
-set "START_COMMAND=npm run web -- --port 8086 --no-open --clear"
+set "START_COMMAND=npm run web -- --port 8086 --clear"
 set "APP_URL=http://localhost:8086"
 set "APP_WEB_MODE=true"
 goto launch
@@ -175,8 +247,11 @@ goto launch
 :rider_web
 set "APP_DIR=enatega-multivendor-rider"
 set "APP_NAME=App de repartidor en navegador"
+set "APP_PORT=8084"
+set "APP_VENDOR_MODE=TOGGLE"
+set "APP_IS_WEB=true"
 set "APP_RUNTIME_BIN=expo.cmd"
-set "START_COMMAND=npm run web -- --port 8084 --no-open"
+set "START_COMMAND=npm run web -- --port 8084"
 set "APP_URL=http://localhost:8084"
 set "APP_WEB_MODE=true"
 goto launch
@@ -184,8 +259,11 @@ goto launch
 :store_web
 set "APP_DIR=enatega-multivendor-store"
 set "APP_NAME=App de tienda en navegador"
+set "APP_PORT=8085"
+set "APP_VENDOR_MODE=TOGGLE"
+set "APP_IS_WEB=true"
 set "APP_RUNTIME_BIN=expo.cmd"
-set "START_COMMAND=npm run web -- --port 8085 --no-open"
+set "START_COMMAND=npm run web -- --port 8085"
 set "APP_URL=http://localhost:8085"
 set "APP_WEB_MODE=true"
 goto launch
@@ -242,6 +320,31 @@ pause
 goto menu
 
 :launch
+choice /C LI /N /M "Modo [L]ocal o por [I]nternet? "
+if errorlevel 2 goto launch_remote
+goto launch_local
+
+:launch_remote
+call :ensure_node
+if errorlevel 1 (
+    pause
+    goto menu
+)
+if not exist "%~dp0scripts\start-app-cloudflare.ps1" (
+    echo.
+    echo No se encontro scripts\start-app-cloudflare.ps1.
+    pause
+    goto menu
+)
+powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0scripts\start-app-cloudflare.ps1" -Module "%APP_DIR%" -AppName "%APP_NAME%" -Port %APP_PORT% -VendorMode "%APP_VENDOR_MODE%" -IsWeb "%APP_IS_WEB%" -IsAdmin "%APP_IS_ADMIN%"
+if errorlevel 1 (
+    echo.
+    echo No se pudo iniciar %APP_NAME% por Internet.
+)
+pause
+goto menu
+
+:launch_local
 call :ensure_node
 if errorlevel 1 (
     pause
@@ -339,6 +442,7 @@ if exist "%APP_NEXT_DIST_DIR%\dev\lock" (
 :start_web_server
 echo.
 echo Iniciando %APP_NAME% en %APP_URL%...
+set "APP_WEB_STARTED=1"
 start "%APP_NAME%" /D "%CD%" cmd /k "%START_COMMAND%"
 if defined APP_WEB_MODE echo Espera a que Expo termine de compilar la app web...
 
@@ -354,8 +458,15 @@ goto check_web
 
 :web_ready
 echo.
+if defined APP_WEB_MODE if defined APP_WEB_STARTED goto expo_web_opened
 echo %APP_NAME% esta listo. Abriendo %APP_URL%...
 start "" "%APP_URL%"
+goto web_ready_done
+
+:expo_web_opened
+echo %APP_NAME% esta listo. Expo abrira la app web en el navegador.
+
+:web_ready_done
 popd
 pause
 goto menu
@@ -370,7 +481,7 @@ if errorlevel 1 (
     echo No se encontro winget. Instala Node.js LTS desde https://nodejs.org/ y vuelve a intentarlo.
     exit /b 1
 )
-winget install --exact --id OpenJS.NodeJS.LTS --accept-source-agreements --accept-package-agreements
+winget install --exact --id OpenJS.NodeJS.LTS --silent --accept-source-agreements --accept-package-agreements
 if errorlevel 1 (
     echo No se pudo instalar Node.js. Revisa winget y vuelve a intentarlo.
     exit /b 1

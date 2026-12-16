@@ -1,6 +1,9 @@
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import createNextIntlPlugin from "next-intl/plugin";
 
 const withNextIntl = createNextIntlPlugin();
+const projectRoot = path.dirname(fileURLToPath(import.meta.url));
 const isDevelopment = process.env.NODE_ENV !== "production";
 const isSingleVendor =
   process.env.NEXT_PUBLIC_VENDOR_MODE?.toUpperCase() === "SINGLE";
@@ -56,6 +59,7 @@ const configuredApiConnectSources = isDevelopment
 
 const contentSecurityPolicy = [
   "default-src 'self'",
+  "worker-src 'self' blob:",
   "base-uri 'self'",
   "frame-ancestors 'none'",
   "object-src 'none'",
@@ -72,6 +76,12 @@ const contentSecurityPolicy = [
 
 /** @type {import('next').NextConfig} */
 const nextConfig = {
+  outputFileTracingRoot: projectRoot,
+  outputFileTracingIncludes: {
+    "/api/maplibre-worker": [
+      "./node_modules/maplibre-gl/dist/maplibre-gl-worker.mjs",
+    ],
+  },
   distDir: isSingleVendor ? ".next-single" : ".next",
   webpack: (config) => {
     config.module.rules.push({

@@ -1,6 +1,10 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
-import * as SecureStore from "expo-secure-store";
 
+import {
+  deleteSecureItem,
+  getSecureItem,
+  setSecureItem,
+} from "@/lib/services/secure-storage";
 import { STORE_ID, STORE_TOKEN } from "@/lib/utils/constants";
 
 export const STORE_SERVER_MODES = {
@@ -45,10 +49,10 @@ export const migrateLegacyStoreSession = async (): Promise<void> => {
 
   const [legacyToken, scopedToken, legacySecureStoreId, scopedStoreId] =
     await Promise.all([
-      SecureStore.getItemAsync(STORE_TOKEN),
-      SecureStore.getItemAsync(multiTokenKey),
-      SecureStore.getItemAsync(STORE_ID),
-      SecureStore.getItemAsync(multiStoreIdKey),
+      getSecureItem(STORE_TOKEN),
+      getSecureItem(multiTokenKey),
+      getSecureItem(STORE_ID),
+      getSecureItem(multiStoreIdKey),
     ]);
 
   const legacyAsyncStoreId = legacySecureStoreId
@@ -57,15 +61,15 @@ export const migrateLegacyStoreSession = async (): Promise<void> => {
   const legacyStoreId = legacySecureStoreId ?? legacyAsyncStoreId;
 
   if (legacyToken && !scopedToken) {
-    await SecureStore.setItemAsync(multiTokenKey, legacyToken);
+    await setSecureItem(multiTokenKey, legacyToken);
   }
   if (legacyStoreId && !scopedStoreId) {
-    await SecureStore.setItemAsync(multiStoreIdKey, legacyStoreId);
+    await setSecureItem(multiStoreIdKey, legacyStoreId);
   }
 
   await Promise.all([
-    SecureStore.deleteItemAsync(STORE_TOKEN),
-    SecureStore.deleteItemAsync(STORE_ID),
+    deleteSecureItem(STORE_TOKEN),
+    deleteSecureItem(STORE_ID),
     AsyncStorage.removeItem(STORE_ID),
     AsyncStorage.setItem(STORE_STORAGE_MIGRATION_KEY, "true"),
   ]);

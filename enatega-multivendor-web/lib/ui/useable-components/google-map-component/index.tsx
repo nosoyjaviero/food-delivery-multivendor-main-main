@@ -6,6 +6,7 @@ import "maplibre-gl/dist/maplibre-gl.css";
 import styles from "./google-map-component.module.css";
 import { IGoogleMapComponentProps } from "@/lib/utils/interfaces";
 import { useTheme } from "@/lib/providers/ThemeProvider";
+import { configureMapLibreWorker } from "@/lib/utils/configureMapLibreWorker";
 
 const LIGHT_STYLE = "https://tiles.openfreemap.org/styles/liberty";
 const DARK_STYLE = "https://tiles.openfreemap.org/styles/dark";
@@ -72,6 +73,7 @@ const GoogleMapComponent = ({
   useEffect(() => {
     if (!visible || !mapContainerRef.current || mapRef.current) return;
 
+    configureMapLibreWorker();
     const map = new maplibregl.Map({
       container: mapContainerRef.current,
       style: themeRef.current === "dark" ? DARK_STYLE : LIGHT_STYLE,

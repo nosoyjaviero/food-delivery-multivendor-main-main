@@ -1,5 +1,4 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
-import * as SecureStore from "expo-secure-store";
 import React, {
   createContext,
   useCallback,
@@ -10,6 +9,7 @@ import React, {
 } from "react";
 
 import getEnvVars, { StoreEnvironment } from "@/environment";
+import { getSecureItem } from "@/lib/services/secure-storage";
 import {
   DEFAULT_STORE_SERVER_MODE,
   getForcedStoreServerMode,
@@ -83,9 +83,7 @@ export const StoreModeProvider = ({
         return false;
       }
 
-      const activeToken = await SecureStore.getItemAsync(
-        getStoreTokenKey(mode),
-      );
+      const activeToken = await getSecureItem(getStoreTokenKey(mode));
       if (activeToken) return false;
 
       setIsSwitchingMode(true);

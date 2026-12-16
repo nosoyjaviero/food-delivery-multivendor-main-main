@@ -1,10 +1,14 @@
 import "react-native-get-random-values";
 
 import { ApolloClient, gql, NormalizedCacheObject } from "@apollo/client";
-import * as SecureStore from "expo-secure-store";
 import * as Device from "expo-device";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { Platform } from "react-native";
+import {
+  deleteSecureItem,
+  getSecureItem,
+  setSecureItem,
+} from "@/lib/services/secure-storage";
 
 const METRICS_GENERAL = gql`
   mutation MetricsGeneral {
@@ -73,7 +77,7 @@ class PublicAccessTokenService {
 
     if (!this.nonce) {
       this.nonce = await this.generateNonce();
-      await SecureStore.setItemAsync(this.key(KEYS.NONCE), this.nonce);
+      await setSecureItem(this.key(KEYS.NONCE), this.nonce);
     }
 
     if (!this.token || this.isExpired()) {
@@ -129,9 +133,9 @@ class PublicAccessTokenService {
   }> {
     try {
       const [nonce, token, expiryStr] = await Promise.all([
-        SecureStore.getItemAsync(this.scopedKey(KEYS.NONCE, scope)),
-        SecureStore.getItemAsync(this.scopedKey(KEYS.TOKEN, scope)),
-        SecureStore.getItemAsync(this.scopedKey(KEYS.EXPIRY, scope)),
+        getSecureItem(this.scopedKey(KEYS.NONCE, scope)),
+        getSecureItem(this.scopedKey(KEYS.TOKEN, scope)),
+        getSecureItem(this.scopedKey(KEYS.EXPIRY, scope)),
       ]);
       return {
         nonce,
@@ -190,9 +194,9 @@ class PublicAccessTokenService {
           this.expiry = expiryTime;
 
           await Promise.all([
-            SecureStore.setItemAsync(this.scopedKey(KEYS.NONCE, scope), nonce),
-            SecureStore.setItemAsync(this.scopedKey(KEYS.TOKEN, scope), token),
-            SecureStore.setItemAsync(
+            setSecureItem(this.scopedKey(KEYS.NONCE, scope), nonce),
+            setSecureItem(this.scopedKey(KEYS.TOKEN, scope), token),
+            setSecureItem(
               this.scopedKey(KEYS.EXPIRY, scope),
               expiryTime.toString(),
             ),
@@ -241,9 +245,9 @@ class PublicAccessTokenService {
     this.token = null;
     this.expiry = null;
     await Promise.all([
-      SecureStore.deleteItemAsync(this.key(KEYS.NONCE)),
-      SecureStore.deleteItemAsync(this.key(KEYS.TOKEN)),
-      SecureStore.deleteItemAsync(this.key(KEYS.EXPIRY)),
+      deleteSecureItem(this.key(KEYS.NONCE)),
+      deleteSecureItem(this.key(KEYS.TOKEN)),
+      deleteSecureItem(this.key(KEYS.EXPIRY)),
     ]);
   }
 
