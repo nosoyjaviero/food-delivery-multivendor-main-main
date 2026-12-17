@@ -30,6 +30,7 @@ from catalog.schema import (
     UpdateSingleVendorCart,
     UpdateSingleVendorCartCount,
     ClearSingleVendorCart,
+    ToggleFavoriteFoodSingleVendor,
 )
 
 from .models import CustomerAddress, DemoAccount
@@ -799,8 +800,11 @@ class PlaceSingleVendorOrder(graphene.Mutation):
         )
         items = [
             {
+                "foodId": food["food_id"],
                 "title": food["food_title"],
+                "image": food["food_image"],
                 "quantity": variation["quantity"],
+                "variationId": variation["variation_id"],
                 "variationTitle": variation["variation_title"],
                 "price": str(variation["discounted_unit_price"]),
             }
@@ -1128,6 +1132,7 @@ class Mutation(graphene.ObjectType):
     user_cart_data = UpdateSingleVendorCart.Field()
     update_user_cart_count = UpdateSingleVendorCartCount.Field()
     clear_cart = ClearSingleVendorCart.Field()
+    toggle_favorite_food_single_vendor = ToggleFavoriteFoodSingleVendor.Field()
     place_order = PlaceSingleVendorOrder.Field()
 
 

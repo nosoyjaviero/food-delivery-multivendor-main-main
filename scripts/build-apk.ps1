@@ -165,6 +165,47 @@ function Remove-TemporaryBuildDrive {
   }
 }
 
+function Set-ReanimatedCmakeObjectPathLimit {
+  param(
+    [Parameter(Mandatory = $true)]
+    [string]$CmakeFile
+  )
+
+  if (-not (Test-Path -LiteralPath $CmakeFile -PathType Leaf)) {
+    throw "No se encontro CMakeLists.txt de react-native-reanimated en '$CmakeFile'."
+  }
+
+  $originalBytes = [IO.File]::ReadAllBytes($CmakeFile)
+  $contents = [Text.Encoding]::UTF8.GetString($originalBytes)
+  $projectLine = [regex]::Match($contents, '(?im)^\s*project\s*\(')
+  if (-not $projectLine.Success) {
+    throw "No se encontro la declaracion project() en '$CmakeFile'; no se modifico el archivo."
+  }
+
+  $patchedContents = $contents.Insert(
+    $projectLine.Index,
+    "set(CMAKE_OBJECT_PATH_MAX 128)`r`n"
+  )
+  [IO.File]::WriteAllText(
+    $CmakeFile,
+    $patchedContents,
+    [Text.UTF8Encoding]::new($false)
+  )
+  return [pscustomobject]@{
+    Path = $CmakeFile
+    Bytes = $originalBytes
+  }
+}
+
+function Restore-FileBytes {
+  param(
+    [Parameter(Mandatory = $true)]
+    [pscustomobject]$Backup
+  )
+
+  [IO.File]::WriteAllBytes($Backup.Path, $Backup.Bytes)
+}
+
 function Install-Jdk17 {
   $jdkHome = Find-Jdk17Home
   if ($jdkHome) {
@@ -449,6 +490,7 @@ $env:CMAKE_BUILD_PARALLEL_LEVEL = '2'
 
 $buildDirectory = $appDirectory
 $temporaryBuildDrive = $null
+$reanimatedCmakeBackup = $null
 if ($appDirectory.Length -gt 75) {
   $temporaryBuildDrive = New-TemporaryBuildDrive -Path $root
   $buildDirectory = Join-Path $temporaryBuildDrive.Root $appDirectories[$App]
@@ -477,6 +519,9 @@ try {
     Write-Error 'Expo termino, pero no genero android\gradlew.bat.'
     exit 1
   }
+
+  $reanimatedCmake = Join-Path $buildDirectory 'node_modules\react-native-reanimated\android\CMakeLists.txt'
+  $reanimatedCmakeBackup = Set-ReanimatedCmakeObjectPathLimit -CmakeFile $reanimatedCmake
 
   Push-Location (Join-Path $buildDirectory 'android')
   try {
@@ -545,6 +590,9 @@ try {
   Write-Host 'Es una compilacion local para instalar/probar; no es una firma de publicacion para Google Play.'
   Write-Host 'Si una app debe usar el backend local, configura su URL con la IP LAN de esta PC; 127.0.0.1 del telefono no es esta computadora.'
 } finally {
+  if ($reanimatedCmakeBackup) {
+    Restore-FileBytes -Backup $reanimatedCmakeBackup
+  }
   Pop-Location
   if ($temporaryBuildDrive) {
     Remove-TemporaryBuildDrive -Drive $temporaryBuildDrive.Drive

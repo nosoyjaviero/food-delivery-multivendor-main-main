@@ -696,6 +696,51 @@ class SingleVendorCartCheckoutTests(GraphQLTestCase):
             order["orderId"],
         )
 
+        details = self.query(
+            """
+            query OrderDetailsAndTracking($orderId: String!, $id: ID!) {
+              orderDetailsPage(orderId: $orderId) {
+                success
+                rawOrder {
+                  _id orderId orderStatus orderState paymentMethod paidAmount
+                  orderAmount tipping taxationAmount createdAt orderDate
+                  expectedTime isPickedUp deliveryType deliveryCharges
+                  instructions
+                  restaurant { name address location { coordinates } }
+                  deliveryAddress { deliveryAddress details label location { coordinates } }
+                  items {
+                    _id food title description quantity variationTitle
+                    variation { _id title price discounted }
+                  }
+                }
+                data {
+                  _id orderId orderStatus paymentStatus orderAmount
+                  deliveryCharges deliveryDiscount couponDiscount tipping
+                  taxationAmount itemsSubTotal isPickedUp
+                  deliveryAddress { deliveryAddress details label }
+                  items { _id food title image quantity foodTitle foodQuantity variationTotal }
+                }
+              }
+              orderTracking(id: $id) { orderId status riderLocation { latitude longitude } }
+            }
+            """,
+            variables={"orderId": order["orderId"], "id": order["_id"]},
+            headers=self.auth_headers,
+        )
+        self.assertResponseNoErrors(details)
+        details_data = details.json()["data"]
+        self.assertTrue(details_data["orderDetailsPage"]["success"])
+        self.assertEqual(
+            details_data["orderDetailsPage"]["rawOrder"]["items"][0]["title"],
+            "Classic Burger",
+        )
+        self.assertEqual(
+            details_data["orderDetailsPage"]["data"]["items"][0]["quantity"],
+            2,
+        )
+        self.assertIsNotNone(details_data["orderTracking"], details_data)
+        self.assertEqual(details_data["orderTracking"]["orderId"], order["orderId"])
+
         cleared = self.query(
             "{ getUserCart { success foods { foodId } discountedGrandTotal } }",
             headers=self.auth_headers,
@@ -732,7 +777,12 @@ class SingleVendorCartCheckoutTests(GraphQLTestCase):
               }
             }
             """,
-            variables={"input": {"userId": str(self.account.pk), "page": 1, "limit": 10}},
+            variables={
+                "input": {
+                    "userId": str(self.account.pk),
+                    "filters": {"page": 1, "limit": 10},
+                }
+            },
             headers=self.auth_headers,
         )
         self.assertResponseNoErrors(response)
@@ -740,6 +790,55 @@ class SingleVendorCartCheckoutTests(GraphQLTestCase):
             response.json()["data"]["getSingleUserSupportTickets"]["docsCount"],
             0,
         )
+
+    def test_favorite_food_toggle_and_single_vendor_account_queries(self):
+        toggled = self.query(
+            """
+            mutation ToggleFavoriteFood($id: ID!) {
+              toggleFavoriteFoodSingleVendor(id: $id) {
+                success message isFavorite
+              }
+            }
+            """,
+            variables={"id": str(self.product.pk)},
+            headers=self.auth_headers,
+        )
+        self.assertResponseNoErrors(toggled)
+        self.assertTrue(toggled.json()["data"]["toggleFavoriteFoodSingleVendor"]["isFavorite"])
+
+        favorites = self.query(
+            """
+            query {
+              getFavoriteFoodsSingleVendor(limit: 10, skip: 0) {
+                success data { _id title image categoryId isFavourite variations { _id title price discounted } }
+              }
+              couponsbyRestaurant { _id title discount enabled couponType }
+              getAllUserCredits { credits }
+              getAllSubscriptionPlans {
+                plans { id amount interval intervalCount productName productId discountPercent }
+              }
+            }
+            """,
+            headers=self.auth_headers,
+        )
+        self.assertResponseNoErrors(favorites)
+        result = favorites.json()["data"]
+        self.assertEqual(result["getFavoriteFoodsSingleVendor"]["data"][0]["_id"], str(self.product.pk))
+        self.assertEqual(result["getAllUserCredits"]["credits"], 0)
+        self.assertEqual(result["couponsbyRestaurant"], [])
+        self.assertEqual(result["getAllSubscriptionPlans"]["plans"], [])
+
+        removed = self.query(
+            """
+            mutation ToggleFavoriteFood($id: ID!) {
+              toggleFavoriteFoodSingleVendor(id: $id) { success isFavorite }
+            }
+            """,
+            variables={"id": str(self.product.pk)},
+            headers=self.auth_headers,
+        )
+        self.assertResponseNoErrors(removed)
+        self.assertFalse(removed.json()["data"]["toggleFavoriteFoodSingleVendor"]["isFavorite"])
 
     def test_customer_mode_does_not_block_single_vendor_storefront(self):
         self.account.mode = DemoAccount.Mode.MULTI

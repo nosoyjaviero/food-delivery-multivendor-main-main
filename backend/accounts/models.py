@@ -29,6 +29,7 @@ class DemoAccount(models.Model):
     is_order_notification = models.BooleanField(default=True)
     is_offer_notification = models.BooleanField(default=True)
     favorite_restaurants = models.JSONField(default=list, blank=True)
+    favorite_products = models.JSONField(default=list, blank=True)
     restaurant_id = models.UUIDField(default=uuid.uuid4, editable=False)
     is_active = models.BooleanField(default=True)
     created_at = models.DateTimeField(default=timezone.now, editable=False)

@@ -89,6 +89,7 @@ class FiltersInput(graphene.InputObjectType):
 
 class SingleUserSupportTicketsInput(graphene.InputObjectType):
     user_id = graphene.ID(name="userId")
+    filters = graphene.InputField(FiltersInput)
     status = graphene.String()
     page = graphene.Int()
     limit = graphene.Int()
@@ -186,6 +187,7 @@ class ProductVariationType(graphene.ObjectType):
     id = graphene.ID()
     mongo_id = graphene.ID(name="_id")
     title = graphene.String()
+    image = graphene.String()
     price = graphene.Float()
     actual_unit_price = graphene.Float(name="actualUnitPrice")
     discounted_unit_price = graphene.Float(name="discountedUnitPrice")
@@ -193,11 +195,15 @@ class ProductVariationType(graphene.ObjectType):
     is_out_of_stock = graphene.Boolean(name="isOutOfStock")
     cart_quantity = graphene.Int(name="cartQuantity")
     is_selected = graphene.Boolean(name="isSelected")
+    created_at = graphene.String(name="createdAt")
+    updated_at = graphene.String(name="updatedAt")
     deal = graphene.Field(DealType)
     addons = graphene.List(AddonType)
 
     @staticmethod
     def resolve_mongo_id(parent, _info):
+        if isinstance(parent, dict):
+            return parent.get("id", parent.get("_id"))
         return getattr(parent, "id", None)
 
     @staticmethod
@@ -243,6 +249,7 @@ class ProductType(graphene.ObjectType):
     image = graphene.String()
     category_id = graphene.ID(name="categoryId")
     is_popular = graphene.Boolean(name="isPopular")
+    is_favourite = graphene.Boolean(name="isFavourite")
     is_out_of_stock = graphene.Boolean(name="isOutOfStock")
     cart_quantity = graphene.Int(name="cartQuantity")
     usage = graphene.String()
@@ -260,6 +267,10 @@ class ProductType(graphene.ObjectType):
         return False
 
     @staticmethod
+    def resolve_is_favourite(parent, _info):
+        return bool(getattr(parent, "is_favourite", False))
+
+    @staticmethod
     def resolve_nutritions(_parent, _info):
         return []
 
@@ -272,6 +283,65 @@ class ProductType(graphene.ObjectType):
             parent.variations.filter(is_active=True)
             .select_related("deal")
             .order_by("sort_order", "id")
+        )
+
+
+class FavoriteFoodsResultType(graphene.ObjectType):
+    success = graphene.Boolean()
+    message = graphene.String()
+    data = graphene.List(ProductType)
+
+
+class ToggleFavoriteFoodResultType(graphene.ObjectType):
+    success = graphene.Boolean()
+    message = graphene.String()
+    is_favorite = graphene.Boolean(name="isFavorite")
+
+
+class ToggleFavoriteFoodSingleVendor(graphene.Mutation):
+    class Arguments:
+        id = graphene.ID(required=True)
+
+    Output = ToggleFavoriteFoodResultType
+
+    @staticmethod
+    @transaction.atomic
+    def mutate(_root, info, id):
+        account = _single_vendor_customer(info)
+        try:
+            product_id = int(id)
+        except (TypeError, ValueError) as error:
+            raise GraphQLError(
+                "Food ID must be an integer.",
+                extensions={"code": "BAD_USER_INPUT"},
+            ) from error
+
+        product_exists = Product.objects.filter(
+            pk=product_id,
+            is_active=True,
+            category__is_active=True,
+            category__restaurant__isnull=True,
+        ).exists()
+        if not product_exists:
+            raise GraphQLError(
+                "Product not found.",
+                extensions={"code": "NOT_FOUND"},
+            )
+
+        account = DemoAccount.objects.select_for_update().get(pk=account.pk)
+        favorites = [str(value) for value in (account.favorite_products or [])]
+        product_key = str(product_id)
+        is_favorite = product_key not in favorites
+        if is_favorite:
+            favorites.append(product_key)
+        else:
+            favorites.remove(product_key)
+        account.favorite_products = favorites
+        account.save(update_fields=["favorite_products"])
+        return ToggleFavoriteFoodResultType(
+            success=True,
+            message="Favorite updated",
+            is_favorite=is_favorite,
         )
 
 
@@ -925,6 +995,7 @@ class OrderAddonOptionStubType(graphene.ObjectType):
     title = graphene.String()
     description = graphene.String()
     price = graphene.Float()
+    is_active = graphene.Boolean(name="isActive")
 
 
 class OrderAddonStubType(graphene.ObjectType):
@@ -933,14 +1004,22 @@ class OrderAddonStubType(graphene.ObjectType):
     description = graphene.String()
     quantity_minimum = graphene.Int(name="quantityMinimum")
     quantity_maximum = graphene.Int(name="quantityMaximum")
+    is_active = graphene.Boolean(name="isActive")
     options = graphene.List(OrderAddonOptionStubType)
 
 
 class OrderItemStubType(graphene.ObjectType):
     id = graphene.ID(name="_id")
+    food = graphene.ID()
     title = graphene.String()
     description = graphene.String()
     image = graphene.String()
+    food_image = graphene.String(name="foodImage")
+    food_title = graphene.String(name="foodTitle")
+    variation_image = graphene.String(name="variationImage")
+    variation_title = graphene.String(name="variationTitle")
+    variation_total = graphene.Float(name="variationTotal")
+    food_quantity = graphene.Int(name="foodQuantity")
     quantity = graphene.Int()
     variation = graphene.Field(ProductVariationType)
     addons = graphene.List(OrderAddonStubType)
@@ -952,6 +1031,7 @@ class OrderItemStubType(graphene.ObjectType):
 
 class OrderDeliveryAddressStubType(graphene.ObjectType):
     id = graphene.ID(name="_id")
+    legacy_id = graphene.ID(name="id")
     location = graphene.Field(RestaurantLocationType)
     delivery_address = graphene.String(name="deliveryAddress")
     details = graphene.String()
@@ -959,12 +1039,25 @@ class OrderDeliveryAddressStubType(graphene.ObjectType):
 
     @staticmethod
     def resolve_location(parent, _info):
+        if isinstance(parent, dict):
+            location = parent.get("location")
+            if location is not None:
+                return location
+            latitude = parent.get("latitude")
+            longitude = parent.get("longitude")
+            if latitude is None or longitude is None:
+                return None
+            return {"coordinates": [float(longitude), float(latitude)]}
         return {
             "coordinates": [
                 float(parent.longitude),
                 float(parent.latitude),
             ]
         }
+
+    @staticmethod
+    def resolve_legacy_id(parent, _info):
+        return parent.get("id") if isinstance(parent, dict) else getattr(parent, "id", None)
 
 
 class OrderUserStubType(graphene.ObjectType):
@@ -984,6 +1077,7 @@ class OrderRiderStubType(graphene.ObjectType):
     available = graphene.Boolean()
     is_active = graphene.Boolean(name="isActive")
     zone = graphene.Field(DeliveryZoneType)
+    location = graphene.Field(RestaurantLocationType)
     vehicle_type = graphene.String(name="vehicleType")
     assigned = graphene.Boolean()
     account_number = graphene.String(name="accountNumber")
@@ -997,6 +1091,20 @@ class OrderRiderStubType(graphene.ObjectType):
     updated_at = graphene.String(name="updatedAt")
 
 
+class OrderEtaCoordinateStubType(graphene.ObjectType):
+    latitude = graphene.Float()
+    longitude = graphene.Float()
+
+
+class OrderRiderLocationStubType(graphene.ObjectType):
+    latitude = graphene.Float()
+    longitude = graphene.Float()
+    accuracy = graphene.Float()
+    heading = graphene.Float()
+    speed = graphene.Float()
+    recorded_at = graphene.String(name="recordedAt")
+
+
 class OrderEtaStubType(graphene.ObjectType):
     time = graphene.String()
     distance = graphene.String()
@@ -1004,11 +1112,18 @@ class OrderEtaStubType(graphene.ObjectType):
     phase = graphene.String()
     source = graphene.String()
     ready_at = graphene.String(name="readyAt")
+    base_arrival_at = graphene.String(name="baseArrivalAt")
     estimated_arrival_at = graphene.String(name="estimatedArrivalAt")
     window_start_at = graphene.String(name="windowStartAt")
     window_end_at = graphene.String(name="windowEndAt")
+    duration_seconds = graphene.Int(name="durationSeconds")
+    distance_meters = graphene.Float(name="distanceMeters")
+    encoded_polyline = graphene.String(name="encodedPolyline")
+    origin = graphene.Field(OrderEtaCoordinateStubType)
+    destination = graphene.Field(OrderEtaCoordinateStubType)
     calculated_at = graphene.String(name="calculatedAt")
     last_location_at = graphene.String(name="lastLocationAt")
+    version = graphene.Int()
 
 
 class OrderStubType(graphene.ObjectType):
@@ -1022,6 +1137,8 @@ class OrderStubType(graphene.ObjectType):
     order_amount = graphene.Float(name="orderAmount")
     paid_amount = graphene.Float(name="paidAmount")
     delivery_charges = graphene.Float(name="deliveryCharges")
+    delivery_discount = graphene.Float(name="deliveryDiscount")
+    coupon_discount = graphene.Float(name="couponDiscount")
     order_date = graphene.String(name="orderDate")
     expected_time = graphene.String(name="expectedTime")
     delivered_at = graphene.String(name="deliveredAt")
@@ -1031,6 +1148,9 @@ class OrderStubType(graphene.ObjectType):
     reason = graphene.String()
     is_picked_up = graphene.Boolean(name="isPickedUp")
     is_active = graphene.Boolean(name="isActive")
+    is_priority = graphene.Boolean(name="isPriority")
+    delivery_type = graphene.String(name="deliveryType")
+    scheduled_at = graphene.String(name="scheduledAt")
     preparation_time = graphene.Int(name="preparationTime")
     completion_time = graphene.String(name="completionTime")
     eta = graphene.Field(OrderEtaStubType)
@@ -1040,6 +1160,16 @@ class OrderStubType(graphene.ObjectType):
     cancelled_at = graphene.String(name="cancelledAt")
     assigned_at = graphene.String(name="assignedAt")
     instructions = graphene.String()
+    items_sub_total = graphene.Float(name="itemsSubTotal")
+    minimum_order_fee = graphene.Float(name="minimumOrderFee")
+    minimum_order_amount = graphene.Float(name="minimumOrderAmount")
+    is_below_minimum_order = graphene.Boolean(name="isBelowMinimumOrder")
+    is_below_maximum_order = graphene.Boolean(name="isBelowMaximumOrder")
+    free_deliveries_remaining = graphene.Int(name="freeDeliveriesRemaining")
+    priority_delivery_fees = graphene.Float(name="priorityDeliveryFees")
+    deliver_charges_amount = graphene.Float(name="deliverChargesAmount")
+    coupon_discount_applied = graphene.Boolean(name="couponDiscountApplied")
+    credits_applied = graphene.Float(name="creditsApplied")
     restaurant = graphene.Field(OrderRestaurantStubType)
     delivery_address = graphene.Field(
         OrderDeliveryAddressStubType, name="deliveryAddress"
@@ -1053,6 +1183,22 @@ class RecentActiveOrderType(graphene.ObjectType):
     success = graphene.Boolean()
     message = graphene.String()
     raw_order = graphene.Field(OrderStubType, name="rawOrder")
+
+
+class OrderDetailsPageType(graphene.ObjectType):
+    success = graphene.Boolean()
+    message = graphene.String()
+    raw_order = graphene.Field(OrderStubType, name="rawOrder")
+    data = graphene.Field(OrderStubType)
+
+
+class OrderTrackingType(graphene.ObjectType):
+    order_id = graphene.String(name="orderId")
+    status = graphene.String()
+    rider_location = graphene.Field(
+        OrderRiderLocationStubType, name="riderLocation"
+    )
+    eta = graphene.Field(OrderEtaStubType)
 
 
 class ActiveOrdersResultType(graphene.ObjectType):
@@ -1245,6 +1391,7 @@ class CouponStubType(graphene.ObjectType):
     id = graphene.ID(name="_id")
     title = graphene.String()
     discount = graphene.Float()
+    coupon_type = graphene.String(name="couponType")
     enabled = graphene.Boolean()
     life_time_active = graphene.Boolean(name="lifeTimeActive")
     start_date = graphene.String(name="startDate")
@@ -1283,6 +1430,10 @@ class CreditRecordStubType(graphene.ObjectType):
     status = graphene.String()
     created_at = graphene.String(name="createdAt")
     updated_at = graphene.String(name="updatedAt")
+
+
+class UserCreditsType(graphene.ObjectType):
+    credits = graphene.Float()
 
 
 class AuditLogStubType(graphene.ObjectType):
@@ -1439,6 +1590,7 @@ class SubscriptionPlanItemType(graphene.ObjectType):
     interval_count = graphene.Int(name="intervalCount")
     product_name = graphene.String(name="productName")
     product_id = graphene.String(name="productId")
+    discount_percent = graphene.Float(name="discountPercent")
     duration = graphene.Int()
     is_active = graphene.Boolean(name="isActive")
 
@@ -1771,6 +1923,50 @@ def _checkout_data(account, is_pickup=False):
 
 
 def _order_payload(order):
+    address = order.address or {}
+    try:
+        coordinates = [
+            float(address["longitude"]),
+            float(address["latitude"]),
+        ]
+    except (KeyError, TypeError, ValueError):
+        coordinates = None
+
+    items = []
+    for index, item in enumerate(order.items or []):
+        price = Decimal(str(item.get("price", "0")))
+        quantity = int(item.get("quantity", 0))
+        variation_id = item.get("variationId") or item.get("variation_id")
+        food_id = item.get("foodId") or item.get("food_id")
+        title = item.get("title") or item.get("foodTitle") or ""
+        variation_title = item.get("variationTitle") or item.get("variation_title") or ""
+        items.append(
+            {
+                "id": f"{order.pk}-{index}",
+                "food": str(food_id) if food_id is not None else None,
+                "title": title,
+                "food_title": title,
+                "description": item.get("description", ""),
+                "image": item.get("image", ""),
+                "food_image": item.get("image", ""),
+                "variation_title": variation_title,
+                "variation_image": item.get("variationImage", ""),
+                "variation_total": float(price * quantity),
+                "food_quantity": quantity,
+                "quantity": quantity,
+                "variation": {
+                    "id": str(variation_id) if variation_id is not None else None,
+                    "title": variation_title,
+                    "price": float(price),
+                    "discounted": float(price),
+                },
+                "addons": [],
+                "is_active": True,
+                "created_at": order.created_at.isoformat(),
+                "updated_at": order.created_at.isoformat(),
+            }
+        )
+
     return {
         "id": str(order.pk),
         "order_id": order.order_id,
@@ -1782,18 +1978,35 @@ def _order_payload(order):
         "order_amount": float(order.order_amount),
         "paid_amount": 0,
         "delivery_charges": float(order.delivery_charges),
+        "delivery_discount": 0,
+        "coupon_discount": 0,
         "tipping": float(order.tipping),
         "taxation_amount": float(order.taxation_amount),
         "created_at": order.created_at.isoformat(),
         "order_date": order.order_date.isoformat(),
         "expected_time": None,
         "is_picked_up": order.is_picked_up,
+        "is_priority": False,
+        "delivery_type": "PICKUP" if order.is_picked_up else "DELIVERY",
         "instructions": order.instructions,
-        "restaurant": {"name": "Enatega", "image": ""},
-        "delivery_address": {
-            "delivery_address": order.address.get("deliveryAddress", "")
+        "items_sub_total": float(order.order_amount - order.delivery_charges - order.tipping),
+        "restaurant": {
+            "name": "Enatega",
+            "image": "",
+            "address": "",
+            "location": {"coordinates": []},
         },
-        "items": order.items,
+        "delivery_address": {
+            "id": address.get("id"),
+            "delivery_address": address.get("deliveryAddress", ""),
+            "details": address.get("details", ""),
+            "label": address.get("label", ""),
+            "latitude": address.get("latitude"),
+            "longitude": address.get("longitude"),
+            "location": {"coordinates": coordinates} if coordinates else None,
+        },
+        "rider": None,
+        "items": items,
     }
 
 
@@ -1954,6 +2167,11 @@ class CatalogQuery(graphene.ObjectType):
         skip=graphene.Int(default_value=0),
         limit=graphene.Int(default_value=5),
     )
+    get_favorite_foods_single_vendor = graphene.Field(
+        FavoriteFoodsResultType,
+        limit=graphene.Int(default_value=50),
+        skip=graphene.Int(default_value=0),
+    )
     fetch_category_details_by_store_id = graphene.List(
         CategoryType,
         store_id=graphene.ID(name="storeId"),
@@ -2007,6 +2225,14 @@ class CatalogQuery(graphene.ObjectType):
     )
     get_schedule_by_day = graphene.List(ScheduleDayType)
     recent_active_order = graphene.Field(RecentActiveOrderType)
+    order_details_page = graphene.Field(
+        OrderDetailsPageType,
+        order_id=graphene.String(required=True, name="orderId"),
+    )
+    order_tracking = graphene.Field(
+        OrderTrackingType,
+        id=graphene.ID(required=True),
+    )
     all_orders_without_pagination = graphene.List(
         OrderStubType,
         date_keyword=graphene.String(name="dateKeyword"),
@@ -2107,6 +2333,11 @@ class CatalogQuery(graphene.ObjectType):
         slug=graphene.String(),
     )
     coupons = graphene.List(CouponStubType)
+    coupons_by_restaurant = graphene.List(
+        CouponStubType,
+        name="couponsbyRestaurant",
+    )
+    get_all_user_credits = graphene.Field(UserCreditsType)
     tips = graphene.Field(TipStubType)
     get_all_users_drop_down_search = graphene.List(
         UserDropDownItemType,
@@ -2347,6 +2578,46 @@ class CatalogQuery(graphene.ObjectType):
         )
 
     @staticmethod
+    def resolve_get_favorite_foods_single_vendor(
+        _root, info, limit=50, skip=0
+    ):
+        account = _single_vendor_customer(info)
+        favorite_ids = [str(value) for value in (account.favorite_products or [])]
+        product_ids = [int(value) for value in favorite_ids]
+        products_by_id = {
+            str(product.pk): product
+            for product in _product_queryset().filter(
+                pk__in=product_ids,
+                category__is_active=True,
+                category__restaurant__isnull=True,
+            )
+        }
+        favorites = [
+            products_by_id[product_id]
+            for product_id in favorite_ids
+            if product_id in products_by_id
+        ]
+        for product in favorites:
+            product.is_favourite = True
+
+        limit = max(1, min(limit or 50, 50))
+        offset = max(skip or 0, 0)
+        return FavoriteFoodsResultType(
+            success=True,
+            message="Favorites loaded",
+            data=favorites[offset : offset + limit],
+        )
+
+    @staticmethod
+    def resolve_coupons_by_restaurant(_root, _info):
+        return []
+
+    @staticmethod
+    def resolve_get_all_user_credits(_root, info):
+        _single_vendor_customer(info)
+        return UserCreditsType(credits=0)
+
+    @staticmethod
     def resolve_fetch_category_details_by_store_id(
         _root, _info, store_id=None, restaurant_id=None
     ):
@@ -2458,6 +2729,57 @@ class CatalogQuery(graphene.ObjectType):
             "message": "Active order found" if order else "No active orders",
             "raw_order": _order_payload(order) if order else None,
         }
+
+    @staticmethod
+    def resolve_order_details_page(_root, info, order_id):
+        account = _single_vendor_customer(info)
+        order = SingleVendorOrder.objects.filter(
+            customer=account,
+            order_id=order_id,
+        ).first()
+        try:
+            order_pk = int(order_id)
+        except (TypeError, ValueError):
+            order_pk = None
+        if order is None and order_pk is not None:
+            order = SingleVendorOrder.objects.filter(
+                customer=account,
+                pk=order_pk,
+            ).first()
+        if order is None:
+            return OrderDetailsPageType(
+                success=False,
+                message="Order not found for this customer.",
+            )
+
+        payload = _order_payload(order)
+        return OrderDetailsPageType(
+            success=True,
+            message="Order loaded",
+            raw_order=payload,
+            data=payload,
+        )
+
+    @staticmethod
+    def resolve_order_tracking(_root, info, id):
+        account = _single_vendor_customer(info)
+        order = SingleVendorOrder.objects.filter(customer=account, order_id=id).first()
+        if order is None:
+            try:
+                order_pk = int(id)
+            except (TypeError, ValueError):
+                order_pk = None
+            if order_pk is not None:
+                order = SingleVendorOrder.objects.filter(
+                    customer=account,
+                    pk=order_pk,
+                ).first()
+        if order is None:
+            return None
+        return OrderTrackingType(
+            order_id=order.order_id,
+            status=order.status,
+        )
 
     @staticmethod
     def resolve_all_orders_without_pagination(_root, _info, **kwargs):
@@ -2836,7 +3158,11 @@ class CatalogQuery(graphene.ObjectType):
     def resolve_get_single_user_support_tickets(
         _root, _info, input=None, user_id=None, page=1, limit=10
     ):
-        current_page = max(1, (input or {}).get("page") or page or 1)
+        filters = (input or {}).get("filters") or {}
+        current_page = max(
+            1,
+            filters.get("page") or (input or {}).get("page") or page or 1,
+        )
         return SingleUserSupportTicketsResultType(
             tickets=[],
             data=[],
