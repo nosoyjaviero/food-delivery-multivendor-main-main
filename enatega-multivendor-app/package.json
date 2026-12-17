@@ -52,7 +52,7 @@
     "@babel/plugin-transform-object-rest-spread": "^7.23.4",
     "@babel/plugin-transform-optional-catch-binding": "^7.23.4",
     "@bacons/apple-targets": "^3.0.2",
-    "@expo/metro-runtime": "~5.0.5",
+    "@expo/metro-runtime": "~58.0.19",
     "@expo/vector-icons": "^14.1.0",
     "@lottiefiles/dotlottie-react": "0.22.3",
     "@maplibre/maplibre-react-native": "^10.0.0",
