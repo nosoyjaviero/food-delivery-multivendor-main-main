@@ -148,6 +148,80 @@ function Test-LocalPort {
   }
 }
 
+function Stop-ExistingEnategaBackend {
+  param([Parameter(Mandatory = $true)][int]$PortNumber)
+
+  if (-not (Test-LocalPort -PortNumber $PortNumber)) {
+    return
+  }
+
+  $connections = @(
+    Get-NetTCPConnection -LocalPort $PortNumber -State Listen -ErrorAction SilentlyContinue
+  )
+  $processIds = @(
+    $connections |
+      Select-Object -ExpandProperty OwningProcess -Unique
+  )
+  if ($processIds.Count -eq 0) {
+    throw "El puerto $PortNumber esta ocupado, pero Windows no permitio identificar su proceso. Deten manualmente el servicio que lo usa y vuelve a iniciar."
+  }
+
+  $backendPython = [System.IO.Path]::GetFullPath(
+    (Join-Path $backendDirectory '.venv\Scripts\python.exe')
+  )
+  $runserverPattern = '(?i)manage\.py["'']?\s+runserver\b.*(?:0\.0\.0\.0|127\.0\.0\.1|localhost):' +
+    [regex]::Escape([string]$PortNumber) + '(?:\s|$)'
+  $backendProcesses = @()
+  $otherProcesses = @()
+  foreach ($processId in $processIds) {
+    $process = Get-CimInstance -ClassName Win32_Process `
+      -Filter "ProcessId = $processId" -ErrorAction Stop
+    $isEnategaBackend = $false
+    if ($process -and $process.ExecutablePath -and $process.CommandLine) {
+      $executablePath = [System.IO.Path]::GetFullPath($process.ExecutablePath)
+      $isEnategaBackend =
+        $executablePath -ieq $backendPython -and
+        $process.CommandLine -match $runserverPattern
+    }
+
+    if ($isEnategaBackend) {
+      $backendProcesses += $process
+    } else {
+      $otherProcesses += $process
+    }
+  }
+
+  if ($otherProcesses.Count -gt 0 -or $backendProcesses.Count -ne 1) {
+    $owners = @(
+      foreach ($process in @($otherProcesses) + @($backendProcesses)) {
+        if ($process) {
+          "$($process.Name) (PID $($process.ProcessId))"
+        }
+      }
+    ) -join ', '
+    if (-not $owners) {
+      $owners = 'proceso desconocido'
+    }
+    throw "El puerto $PortNumber esta ocupado por $owners. No se detuvo ningun proceso; cierra el servicio manualmente y vuelve a iniciar."
+  }
+
+  $backendProcess = $backendProcesses[0]
+  Write-Warning "El backend local de Enatega (PID $($backendProcess.ProcessId)) ocupa el puerto $PortNumber. El modo Internet debe reiniciarlo para configurar el host y CORS del tunel."
+  if ((Read-Host 'Escribe DETENER para cerrar solo ese backend y continuar') -cne 'DETENER') {
+    throw 'Operacion cancelada. Deten el backend local con Ctrl+C o vuelve a iniciar el modo Internet.'
+  }
+
+  Stop-Process -Id $backendProcess.ProcessId -ErrorAction Stop
+  for ($attempt = 0; $attempt -lt 20; $attempt++) {
+    if (-not (Test-LocalPort -PortNumber $PortNumber)) {
+      Write-Host 'Backend local detenido; se iniciara con la configuracion temporal de Internet.'
+      return
+    }
+    Start-Sleep -Milliseconds 250
+  }
+  throw "El backend se detuvo, pero el puerto $PortNumber sigue ocupado. Deten manualmente el proceso restante y vuelve a iniciar."
+}
+
 function New-DjangoSecret {
   $bytes = New-Object byte[] 48
   $generator = [System.Security.Cryptography.RandomNumberGenerator]::Create()
@@ -418,9 +492,7 @@ if (-not $BackendOnly -and $Module -notin $modules) {
 if (-not (Test-Path -LiteralPath (Join-Path $backendDirectory 'start.bat'))) {
   throw 'No se encontro backend\start.bat.'
 }
-if (Test-LocalPort -PortNumber 8000) {
-  throw 'El puerto 8000 ya esta ocupado. Si es el backend local de Enatega, detenlo con Ctrl+C en su ventana y vuelve a iniciar el modo Internet; ese modo debe reiniciar Django con el host y CORS del tunel. No se cerraran procesos automaticamente.'
-}
+Stop-ExistingEnategaBackend -PortNumber 8000
 if (-not $BackendOnly -and (Test-LocalPort -PortNumber $Port)) {
   throw "El puerto $Port ya esta ocupado. Cierra primero la aplicacion local y vuelve a intentarlo."
 }

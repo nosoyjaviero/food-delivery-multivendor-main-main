@@ -122,9 +122,12 @@ implementar esas operaciones. El detalle esta en
 6. Al terminar, presiona Enter en la ventana del lanzador para cerrar los
    tuneles. Detén Django y la app con `Ctrl+C` en sus ventanas.
 
-Si el puerto `8000` o el puerto de la app ya esta ocupado, detén primero el
-servidor anterior. La automatizacion no reutiliza un backend existente porque no
-puede garantizar que tenga los permisos de host y CORS correctos.
+Si el puerto `8000` esta ocupado por el backend local de este repositorio, el
+lanzador identifica ese proceso y pregunta si deseas detenerlo para iniciar
+Django con el host y CORS del tunel. Escribe `DETENER` para confirmar; si el
+proceso es de otra aplicacion, no lo cerrara y tendras que liberar el puerto
+manualmente. Si el puerto de la app esta ocupado, cierra esa app antes de
+reintentar.
 
 ## Que hace la configuracion remota
 
