@@ -37,6 +37,19 @@ La persona necesita:
 Expo Tunnel entrega el codigo de desarrollo al telefono. Cloudflare Tunnel
 publica temporalmente la API Django que sigue ejecutandose en esta PC. La opcion
 de Internet configura las URLs de API, WebSocket y mapas para esa ejecucion.
+Al iniciar, la consola muestra la URL de API y los valores `EXPO_PUBLIC_*` que
+recibe la app. La URL de API termina en `/graphql`; el QR/enlace de Expo sirve
+para cargar el codigo de la app y es una direccion diferente.
+
+Para configurar Rider manualmente, copia
+`enatega-multivendor-rider/.env.example` como `.env` en esa misma carpeta. Usa
+la URL HTTPS del backend en `EXPO_PUBLIC_GRAPHQL_URL`, la misma URL con `wss://`
+en `EXPO_PUBLIC_WS_GRAPHQL_URL`, y la URL base (sin `/graphql`) en
+`EXPO_PUBLIC_MAPS_API_URL`. Si pruebas modo monovendedor, configura tambien
+`EXPO_PUBLIC_SINGLE_VENDOR_GRAPHQL_URL` y
+`EXPO_PUBLIC_SINGLE_VENDOR_WS_GRAPHQL_URL`. Reinicia Expo despues de editar el
+archivo. En el modo Internet de `Iniciar-Enatega.bat` no hace falta editarlo:
+el lanzador pasa estas variables automaticamente.
 
 ### App web en un navegador
 
@@ -71,6 +84,25 @@ Internet, el enlace publico es distinto y temporal.
 
 Las opciones `B`, `C`, `D` y `H` siguen generando APKs locales; `E` sigue siendo
 la limpieza segura. No crean tuneles ni preguntan el modo de acceso.
+
+## Donde administrar negocios, productos y repartidores
+
+1. Inicia el backend con `7` y espera a que indique que la API esta lista.
+2. Abre el panel con `2` (**Panel multivendedor**) e inicia sesion como
+   administrador.
+3. En el panel, **General > Vendors/Stores** permite gestionar vendedores y
+   negocios; **General > Riders** contiene el alta de repartidores.
+4. Para el menu de un negocio, entra con su cuenta y usa
+   **Store > Product Management > Foods** (y las secciones de categorias,
+   opciones y complementos).
+
+Importante: en este repositorio el panel tiene esas pantallas, pero el backend
+Django local aun no implementa las mutaciones para crear o editar vendedores,
+negocios, repartidores ni productos. Los formularios no podran guardar datos
+reales contra esta API local. Al iniciar se cargan algunos datos demo; para
+administracion completa se necesita conectar el backend completo de Enatega o
+implementar esas operaciones. El detalle esta en
+[`BACKEND_FALTANTES.md`](./BACKEND_FALTANTES.md).
 
 ## Iniciar una prueba remota
 

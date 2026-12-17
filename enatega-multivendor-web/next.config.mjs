@@ -74,8 +74,20 @@ const contentSecurityPolicy = [
   ...(!isDevelopment ? ["upgrade-insecure-requests"] : []),
 ].join("; ");
 
+const allowedDevOrigins = [
+  "localhost",
+  "127.0.0.1",
+  ...new Set(
+    (process.env.ENATEGA_NEXT_ALLOWED_DEV_ORIGINS ?? "")
+      .split(",")
+      .map((origin) => origin.trim())
+      .filter(Boolean),
+  ),
+];
+
 /** @type {import('next').NextConfig} */
 const nextConfig = {
+  allowedDevOrigins,
   outputFileTracingRoot: projectRoot,
   outputFileTracingIncludes: {
     "/api/maplibre-worker": [

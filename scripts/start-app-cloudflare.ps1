@@ -162,11 +162,55 @@ function New-DjangoSecret {
 function Read-TunnelOutput {
   param([string[]]$Paths)
 
-  return (($Paths | ForEach-Object {
-        if (Test-Path -LiteralPath $_) {
-          [System.IO.File]::ReadAllText($_)
+  $output = [System.Collections.Generic.List[string]]::new()
+  foreach ($path in $Paths) {
+    if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
+      continue
+    }
+
+    $readComplete = $false
+    $lastReadError = $null
+    for ($attempt = 0; $attempt -lt 5; $attempt++) {
+      $stream = $null
+      $reader = $null
+      try {
+        $stream = [System.IO.File]::Open(
+          $path,
+          [System.IO.FileMode]::Open,
+          [System.IO.FileAccess]::Read,
+          [System.IO.FileShare]::ReadWrite
+        )
+        $reader = [System.IO.StreamReader]::new(
+          $stream,
+          [System.Text.Encoding]::UTF8,
+          $true
+        )
+        $output.Add($reader.ReadToEnd())
+        $readComplete = $true
+        break
+      } catch [System.IO.IOException] {
+        $lastReadError = $_.Exception
+        if ($attempt -lt 4) {
+          Start-Sleep -Milliseconds 100
         }
-      }) -join [Environment]::NewLine)
+      } finally {
+        if ($reader) {
+          $reader.Dispose()
+        } elseif ($stream) {
+          $stream.Dispose()
+        }
+      }
+    }
+
+    if (-not $readComplete) {
+      throw [System.IO.IOException]::new(
+        "No se pudo leer el log '$path' porque sigue ocupado.",
+        $lastReadError
+      )
+    }
+  }
+
+  return ($output -join [Environment]::NewLine)
 }
 
 function Start-QuickTunnel {
@@ -195,12 +239,19 @@ function Start-QuickTunnel {
   }
   [void]$script:activeTunnels.Add($tunnel)
 
+  $lastLogReadError = $null
   for ($attempt = 0; $attempt -lt 60; $attempt++) {
     $process.Refresh()
     if ($process.HasExited) {
       break
     }
-    $logs = Read-TunnelOutput -Paths $tunnel.Logs
+    try {
+      $logs = Read-TunnelOutput -Paths $tunnel.Logs
+    } catch [System.IO.IOException] {
+      $lastLogReadError = $_.Exception
+      Start-Sleep -Seconds 1
+      continue
+    }
     $match = [regex]::Match($logs, 'https://[a-zA-Z0-9-]+\.trycloudflare\.com')
     if ($match.Success) {
       $tunnel.Url = $match.Value
@@ -209,9 +260,17 @@ function Start-QuickTunnel {
     Start-Sleep -Seconds 1
   }
 
-  $diagnosticsText = Read-TunnelOutput -Paths $tunnel.Logs
+  $diagnosticsText = ''
+  try {
+    $diagnosticsText = Read-TunnelOutput -Paths $tunnel.Logs
+  } catch [System.IO.IOException] {
+    $lastLogReadError = $_.Exception
+  }
   $diagnostics = ($diagnosticsText -split '\r?\n' |
     Select-Object -Last 12) -join [Environment]::NewLine
+  if ($lastLogReadError) {
+    $diagnostics += "`nNo se pudo leer completamente el log del tunel: $($lastLogReadError.Message)"
+  }
   throw "No se pudo crear el tunel Cloudflare para $Name en 60 segundos.`n$diagnostics"
 }
 
@@ -314,6 +373,10 @@ function Set-FrontendEnvironment {
   $env:EXPO_PUBLIC_SINGLE_VENDOR_WS_GRAPHQL_URL = $websocketUrl
   $env:EXPO_PUBLIC_SINGLE_VENDOR_REST_URL = $baseUrl
   $env:EXPO_PUBLIC_SINGLE_VENDOR_ENABLED = if ($VendorMode -eq 'SINGLE') { 'true' } else { 'false' }
+  $env:ENATEGA_NEXT_ALLOWED_DEV_ORIGINS = ''
+  if ($script:frontendUrl) {
+    $env:ENATEGA_NEXT_ALLOWED_DEV_ORIGINS = ([uri]$script:frontendUrl).Host
+  }
   if ($VendorMode -eq 'TOGGLE') {
     $env:EXPO_PUBLIC_VENDOR_MODE = ''
   } else {
@@ -381,7 +444,15 @@ try {
   $apiTunnel = Start-QuickTunnel -Name 'api' -LocalPort 8000
   $apiUrl = $apiTunnel.Url
   $apiHost = ([uri]$apiUrl).Host
+  $apiWebSocketUrl = $apiUrl.Replace('https://', 'wss://') + '/graphql'
   Write-Host "URL temporal de la API: $apiUrl"
+  Write-Host 'URLs para configurar la app movil (el lanzador las inyecta al iniciar Expo):'
+  Write-Host "  EXPO_PUBLIC_GRAPHQL_URL=$apiUrl/graphql"
+  Write-Host "  EXPO_PUBLIC_WS_GRAPHQL_URL=$apiWebSocketUrl"
+  Write-Host "  EXPO_PUBLIC_SINGLE_VENDOR_GRAPHQL_URL=$apiUrl/graphql"
+  Write-Host "  EXPO_PUBLIC_SINGLE_VENDOR_WS_GRAPHQL_URL=$apiWebSocketUrl"
+  Write-Host "  EXPO_PUBLIC_MAPS_API_URL=$apiUrl"
+  Write-Host 'El lanzador las configura en Expo automaticamente; no las copies a .env para esta sesion temporal.'
 
   if (-not $BackendOnly -and $script:isWebMode) {
     Write-Host "Creando un tunel temporal para $AppName en localhost:$Port..."
@@ -400,7 +471,7 @@ try {
       Write-Host 'Comparte esta URL con las personas autorizadas; no compartas la URL de la API.'
       Start-Process $script:frontendUrl
     } else {
-      Write-Host 'Expo Tunnel esta iniciando. El QR/enlace para el development build aparecera en la ventana de Expo.'
+      Write-Host 'Expo Tunnel esta iniciando. El QR/enlace de la app aparecera en la ventana de Expo; no es la URL de la API.'
       Write-Host 'Comparte el QR/enlace de Expo con usuarios autorizados que ya tengan instalado el development build de esta app.'
     }
   } else {

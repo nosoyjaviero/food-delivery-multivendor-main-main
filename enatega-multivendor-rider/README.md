@@ -56,11 +56,22 @@ eas build --profile production -p android
 
 ## Endpoint setup
 
-For local testing, copy `.env.example` to `.env` and set both GraphQL URLs and
-the maps URL to the public HTTPS tunnel for your local Django backend. The
-multivendor variables otherwise default to Enatega's hosted API, not your PC.
-The single-vendor variables should point to the same tunnel when testing both
-modes against the local backend. Restart Expo after changing `.env`.
+For manual testing, copy `enatega-multivendor-rider/.env.example` to `.env` in
+this app folder and replace the example host with the current backend URL:
+
+```dotenv
+EXPO_PUBLIC_GRAPHQL_URL=https://<host-del-backend>.trycloudflare.com/graphql
+EXPO_PUBLIC_WS_GRAPHQL_URL=wss://<host-del-backend>.trycloudflare.com/graphql
+EXPO_PUBLIC_SINGLE_VENDOR_GRAPHQL_URL=https://<host-del-backend>.trycloudflare.com/graphql
+EXPO_PUBLIC_SINGLE_VENDOR_WS_GRAPHQL_URL=wss://<host-del-backend>.trycloudflare.com/graphql
+EXPO_PUBLIC_MAPS_API_URL=https://<host-del-backend>.trycloudflare.com
+```
+
+`GRAPHQL_URL` uses `https://`, WebSocket uses `wss://`, and the maps URL is the
+base host without `/graphql`. The multivendor URLs otherwise default to
+Enatega's hosted API, not your PC. Restart Expo after editing `.env`. When
+using Internet mode in `Iniciar-Enatega.bat`, it prints these values and injects
+them automatically for that run; you do not need to edit `.env`.
 
 ### Prueba remota temporal desde Android y navegador
 

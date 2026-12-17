@@ -108,23 +108,36 @@ if errorlevel 1 (
     exit /b 1
 )
 
+set "ENATEGA_PREVIOUS_DJANGO_DEBUG=%DJANGO_DEBUG%"
+set "DJANGO_DEBUG=true"
+
 python manage.py seed_demo_users
 if errorlevel 1 (
+    echo No se pudieron preparar las cuentas demo.
     pause
     exit /b 1
 )
 
 python manage.py seed_single_vendor_demo
 if errorlevel 1 (
+    echo No se pudieron preparar los datos demo monovendedor.
     pause
     exit /b 1
 )
 
 python manage.py seed_multivendor_demo
 if errorlevel 1 (
+    echo No se pudieron preparar los datos demo multivendedor.
     pause
     exit /b 1
 )
+
+if defined ENATEGA_PREVIOUS_DJANGO_DEBUG (
+    set "DJANGO_DEBUG=%ENATEGA_PREVIOUS_DJANGO_DEBUG%"
+) else (
+    set "DJANGO_DEBUG="
+)
+set "ENATEGA_PREVIOUS_DJANGO_DEBUG="
 
 echo.
 echo API lista en http://127.0.0.1:8000/graphql
