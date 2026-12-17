@@ -22,6 +22,7 @@ paso a paso de secuencia, actividad y proceso están en la carpeta
 | 2 | Panel multivendedor | [http://localhost:3001](http://localhost:3001/) |
 | 3 | Panel monovendedor | [http://localhost:3002](http://localhost:3002/) |
 | I | Web de pedidos monovendedor | [http://localhost:3003](http://localhost:3003/) |
+| K | Portal de negocios | [http://localhost:3004](http://localhost:3004/) |
 | 5 / F | App cliente multivendedor / monovendedor (Expo) | QR Expo; modos forzados por separado |
 | 8 / G | App cliente multivendedor / monovendedor (web) | [http://localhost:8083](http://localhost:8083/) / [http://localhost:8086](http://localhost:8086/) |
 | B / H | APK cliente multivendedor / monovendedor | `generated-apks/enatega-customer-multivendor.apk` / `generated-apks/enatega-customer-monovendor.apk` |
@@ -41,6 +42,19 @@ Las apps móviles deben configurar `EXPO_PUBLIC_MAPS_API_URL`; la web y el panel
 deben configurar `NEXT_PUBLIC_MAPS_API_URL` con la URL base del backend. La URL
 debe ser accesible desde el dispositivo o navegador. Para producción, define
 también `DJANGO_CORS_ALLOWED_ORIGINS` y usa un proveedor con SLA.
+
+## K. Portal de negocios
+
+El portal independiente permite registrar un negocio monovendedor o
+multivendedor, administrar productos y ofertas, revisar pedidos, actualizar su
+estado, registrar repartidores y asignar automáticamente el mejor disponible.
+Inicia Django con la opción `7`, luego elige `K` y selecciona Local o Internet.
+Para un negocio nuevo usa la pantalla **Registrar negocio**; el acceso por
+Google requiere un Client ID configurado en Django y en el portal.
+
+En modo Internet, comparte la URL HTTPS del portal que imprime el lanzador,
+no la URL de la API. El backend debe permitir el origen del portal en
+`DJANGO_CORS_ALLOWED_ORIGINS`.
 
 Las rutas de perfil, pedidos y administración pueden requerir iniciar sesión.
 Los enlaces dinámicos usan valores de ejemplo para que puedas abrir la pantalla;

@@ -17,6 +17,7 @@ from .models import (
     Category,
     Cuisine,
     DeliveryZone,
+    MultiVendorOrder,
     Product,
     ProductDeal,
     ProductVariation,
@@ -1134,6 +1135,8 @@ class OrderStubType(graphene.ObjectType):
     status = graphene.String()
     payment_method = graphene.String(name="paymentMethod")
     payment_status = graphene.String(name="paymentStatus")
+    currency = graphene.String()
+    exchange_rate_to_usd = graphene.Float(name="exchangeRateToUsd")
     order_amount = graphene.Float(name="orderAmount")
     paid_amount = graphene.Float(name="paidAmount")
     delivery_charges = graphene.Float(name="deliveryCharges")
@@ -1934,10 +1937,10 @@ def _order_payload(order):
 
     items = []
     for index, item in enumerate(order.items or []):
-        price = Decimal(str(item.get("price", "0")))
+        price = Decimal(str(item.get("price", item.get("unitPrice", "0"))))
         quantity = int(item.get("quantity", 0))
         variation_id = item.get("variationId") or item.get("variation_id")
-        food_id = item.get("foodId") or item.get("food_id")
+        food_id = item.get("foodId") or item.get("food_id") or item.get("food")
         title = item.get("title") or item.get("foodTitle") or ""
         variation_title = item.get("variationTitle") or item.get("variation_title") or ""
         items.append(
@@ -1967,6 +1970,54 @@ def _order_payload(order):
             }
         )
 
+    restaurant = {
+        "name": "Enatega",
+        "image": "",
+        "address": "",
+        "location": {"coordinates": []},
+    }
+    expected_time = None
+    rider_payload = None
+    if isinstance(order, MultiVendorOrder):
+        business_restaurant = order.business.restaurant
+        if business_restaurant:
+            restaurant = {
+                "id": str(business_restaurant.pk),
+                "name": business_restaurant.name,
+                "slug": business_restaurant.slug,
+                "image": business_restaurant.image,
+                "logo": business_restaurant.logo,
+                "address": business_restaurant.address,
+                "location": business_restaurant.location,
+            }
+            expected_time = (
+                order.created_at
+                + timedelta(minutes=business_restaurant.delivery_time)
+            ).isoformat()
+    if order.assigned_rider_id:
+        rider_profile = order.assigned_rider
+        rider = rider_profile.account
+        rider_payload = {
+            "id": str(rider.pk),
+            "name": rider.name,
+            "email": rider.identifier,
+            "phone": rider.phone,
+            "is_active": rider.is_active,
+            "vehicle_type": rider_profile.vehicle_type,
+            "available": rider_profile.is_available,
+            "location": {
+                "coordinates": [
+                    float(rider_profile.longitude),
+                    float(rider_profile.latitude),
+                ]
+            }
+            if (
+                rider_profile.latitude is not None
+                and rider_profile.longitude is not None
+            )
+            else None,
+        }
+
     return {
         "id": str(order.pk),
         "order_id": order.order_id,
@@ -1974,7 +2025,13 @@ def _order_payload(order):
         "order_state": order.status,
         "status": order.status,
         "payment_method": order.payment_method,
-        "payment_status": "PENDING",
+        "payment_status": order.payment_status,
+        "currency": order.currency,
+        "exchange_rate_to_usd": (
+            float(order.exchange_rate_to_usd)
+            if order.exchange_rate_to_usd is not None
+            else None
+        ),
         "order_amount": float(order.order_amount),
         "paid_amount": 0,
         "delivery_charges": float(order.delivery_charges),
@@ -1984,18 +2041,13 @@ def _order_payload(order):
         "taxation_amount": float(order.taxation_amount),
         "created_at": order.created_at.isoformat(),
         "order_date": order.order_date.isoformat(),
-        "expected_time": None,
+        "expected_time": expected_time,
         "is_picked_up": order.is_picked_up,
         "is_priority": False,
         "delivery_type": "PICKUP" if order.is_picked_up else "DELIVERY",
         "instructions": order.instructions,
         "items_sub_total": float(order.order_amount - order.delivery_charges - order.tipping),
-        "restaurant": {
-            "name": "Enatega",
-            "image": "",
-            "address": "",
-            "location": {"coordinates": []},
-        },
+        "restaurant": restaurant,
         "delivery_address": {
             "id": address.get("id"),
             "delivery_address": address.get("deliveryAddress", ""),
@@ -2005,9 +2057,21 @@ def _order_payload(order):
             "longitude": address.get("longitude"),
             "location": {"coordinates": coordinates} if coordinates else None,
         },
-        "rider": None,
+        "rider": rider_payload,
         "items": items,
     }
+
+
+_ACTIVE_ORDER_STATUSES = {
+    "PENDING",
+    "CONFIRMED",
+    "PREPARING",
+    "READY_FOR_PICKUP",
+    "OUT_FOR_DELIVERY",
+    "ACCEPTED",
+    "ASSIGNED",
+    "PICKED",
+}
 
 
 class UpdateSingleVendorCart(graphene.Mutation):
@@ -2677,9 +2741,17 @@ class CatalogQuery(graphene.ObjectType):
         offset = max(0, offset or 0)
         if page and page > 1:
             offset = (page - 1) * limit
-        orders = SingleVendorOrder.objects.filter(customer=account).exclude(
-            status__in=["PENDING", "ACCEPTED", "ASSIGNED", "PICKED"]
+        orders = list(
+            SingleVendorOrder.objects.filter(customer=account).exclude(
+                status__in=_ACTIVE_ORDER_STATUSES
+            )
         )
+        orders.extend(
+            MultiVendorOrder.objects.filter(customer=account)
+            .exclude(status__in=_ACTIVE_ORDER_STATUSES)
+            .select_related("business__restaurant", "assigned_rider__account")
+        )
+        orders.sort(key=lambda order: order.created_at, reverse=True)
         return [
             _order_payload(order)
             for order in orders[offset : offset + limit]
@@ -2690,10 +2762,19 @@ class CatalogQuery(graphene.ObjectType):
         account = _single_vendor_customer(info)
         limit = max(1, min(limit or 10, 50))
         offset = (max(1, page or 1) - 1) * limit
-        orders = SingleVendorOrder.objects.filter(
-            customer=account,
-            status__in=["PENDING", "ACCEPTED", "ASSIGNED", "PICKED"],
+        orders = list(
+            SingleVendorOrder.objects.filter(
+                customer=account,
+                status__in=_ACTIVE_ORDER_STATUSES,
+            )
         )
+        orders.extend(
+            MultiVendorOrder.objects.filter(
+                customer=account,
+                status__in=_ACTIVE_ORDER_STATUSES,
+            ).select_related("business__restaurant", "assigned_rider__account")
+        )
+        orders.sort(key=lambda order: order.created_at, reverse=True)
         return [_order_payload(order) for order in orders[offset : offset + limit]]
 
     @staticmethod
@@ -2716,14 +2797,19 @@ class CatalogQuery(graphene.ObjectType):
     @staticmethod
     def resolve_recent_active_order(_root, info):
         account = _single_vendor_customer(info)
-        order = (
+        orders = list(
             SingleVendorOrder.objects.filter(
                 customer=account,
-                status__in=["PENDING", "ACCEPTED", "ASSIGNED", "PICKED"],
+                status__in=_ACTIVE_ORDER_STATUSES,
             )
-            .order_by("-created_at")
-            .first()
         )
+        orders.extend(
+            MultiVendorOrder.objects.filter(
+                customer=account,
+                status__in=_ACTIVE_ORDER_STATUSES,
+            ).select_related("business__restaurant", "assigned_rider__account")
+        )
+        order = max(orders, key=lambda value: value.created_at) if orders else None
         return {
             "success": True,
             "message": "Active order found" if order else "No active orders",
@@ -2737,6 +2823,10 @@ class CatalogQuery(graphene.ObjectType):
             customer=account,
             order_id=order_id,
         ).first()
+        if order is None:
+            order = MultiVendorOrder.objects.select_related(
+                "business__restaurant", "assigned_rider__account"
+            ).filter(customer=account, order_id=order_id).first()
         try:
             order_pk = int(order_id)
         except (TypeError, ValueError):
@@ -2746,6 +2836,10 @@ class CatalogQuery(graphene.ObjectType):
                 customer=account,
                 pk=order_pk,
             ).first()
+            if order is None:
+                order = MultiVendorOrder.objects.select_related(
+                    "business__restaurant", "assigned_rider__account"
+                ).filter(customer=account, pk=order_pk).first()
         if order is None:
             return OrderDetailsPageType(
                 success=False,
@@ -2765,6 +2859,10 @@ class CatalogQuery(graphene.ObjectType):
         account = _single_vendor_customer(info)
         order = SingleVendorOrder.objects.filter(customer=account, order_id=id).first()
         if order is None:
+            order = MultiVendorOrder.objects.select_related(
+                "assigned_rider"
+            ).filter(customer=account, order_id=id).first()
+        if order is None:
             try:
                 order_pk = int(id)
             except (TypeError, ValueError):
@@ -2774,11 +2872,26 @@ class CatalogQuery(graphene.ObjectType):
                     customer=account,
                     pk=order_pk,
                 ).first()
+                if order is None:
+                    order = MultiVendorOrder.objects.select_related(
+                        "assigned_rider"
+                    ).filter(customer=account, pk=order_pk).first()
         if order is None:
             return None
+        rider_location = None
+        if (
+            order.assigned_rider_id
+            and order.assigned_rider.latitude is not None
+            and order.assigned_rider.longitude is not None
+        ):
+            rider_location = {
+                "latitude": float(order.assigned_rider.latitude),
+                "longitude": float(order.assigned_rider.longitude),
+            }
         return OrderTrackingType(
             order_id=order.order_id,
             status=order.status,
+            rider_location=rider_location,
         )
 
     @staticmethod

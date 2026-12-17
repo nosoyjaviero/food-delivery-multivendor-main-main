@@ -23,7 +23,6 @@ import { ORDER_STATUS_ENUM } from '../../../utils/enums'
 import useAddToCart from '../ProductDetails/useAddToCart'
 import OrderSummarySkeleton from './OrderSummarySkeleton'
 import OrderStatusSkeleton from '../../components/Checkout/OrderConfirmation/OrderStatusSkeleton'
-import { LocationContext } from '../../../context/Location'
 import HomeCart from './HomeCart'
 import { usePullToRefresh } from '../../hooks/usePullToRefresh'
 import { isSingleVendorPickupOrder } from '../../utils/orderTrackingStatus'
@@ -95,17 +94,11 @@ const OrderConfirmationScreen = (props) => {
 
   const orderStatus = liveOrder?.orderStatus || initialOrder?.orderStatus || orderData?.orderStatus
   const publicOrderId = liveOrder?.orderId || initialOrder?.orderId || orderData?.orderId || orderNo
-  const routeOrderId = typeof orderId === 'string' && !/^[a-f\d]{24}$/i.test(orderId)
-    ? orderId
-    : null
+  const routeOrderId = typeof orderId === 'string' && !/^[a-f\d]{24}$/i.test(orderId) ? orderId : null
   const displayOrderId = String(publicOrderId || routeOrderId || '').replace(/^#/, '')
   const fulfillmentOrder = liveOrder || initialOrder || orderData
   const isPickUpOrder = isSingleVendorPickupOrder(fulfillmentOrder)
-  const eta = tracking?.eta || liveOrder?.eta || initialOrder?.eta || (
-    isPickUpOrder && fulfillmentOrder?.completionTime
-      ? { windowStartAt: fulfillmentOrder.completionTime, windowEndAt: fulfillmentOrder.completionTime }
-      : null
-  )
+  const eta = tracking?.eta || liveOrder?.eta || initialOrder?.eta || (isPickUpOrder && fulfillmentOrder?.completionTime ? { windowStartAt: fulfillmentOrder.completionTime, windowEndAt: fulfillmentOrder.completionTime } : null)
   // const riderLocation =
   //   {
   //     longitude: parseFloat(liveOrder?.rider?.location?.coordinates[0]) ?? undefined,
@@ -120,35 +113,31 @@ const OrderConfirmationScreen = (props) => {
   const etaOrigin = tracking?.eta?.origin || liveOrder?.eta?.origin || initialOrder?.eta?.origin
   const etaDestination = tracking?.eta?.destination || liveOrder?.eta?.destination || initialOrder?.eta?.destination
   const riderLocation = !isPickUpOrder
-    ? tracking?.riderLocation || (
-      Array.isArray(legacyRiderCoordinates) && legacyRiderCoordinates.length >= 2
+    ? tracking?.riderLocation ||
+      (Array.isArray(legacyRiderCoordinates) && legacyRiderCoordinates.length >= 2
         ? {
             longitude: Number(legacyRiderCoordinates[0]),
             latitude: Number(legacyRiderCoordinates[1])
           }
-        : etaOrigin || null
-    )
+        : etaOrigin || null)
     : {
         longitude: parseFloat(fulfillmentOrder?.restaurant?.location?.coordinates[0]) ?? undefined,
         latitude: parseFloat(fulfillmentOrder?.restaurant?.location?.coordinates[1]) ?? undefined
       }
 
-  const { location } = useContext(LocationContext)
-  const getValidCoordinate = (value, fallback) => {
-    if (value === null || value === undefined || isNaN(value)) {
-      if (fallback === undefined || fallback === null || isNaN(fallback)) {
-        return 0
-      }
-      return fallback
+  const toValidMapPoint = (point) => {
+    const latitude = Number(point?.latitude)
+    const longitude = Number(point?.longitude)
+    if (point?.latitude === null || point?.latitude === undefined || point?.latitude === '' || point?.longitude === null || point?.longitude === undefined || point?.longitude === '' || !Number.isFinite(latitude) || !Number.isFinite(longitude) || Math.abs(latitude) > 90 || Math.abs(longitude) > 180 || (latitude === 0 && longitude === 0)) {
+      return null
     }
-    const parsed = parseFloat(value)
-    return isNaN(parsed) ? fallback : parsed
+    return { latitude, longitude }
   }
-
-  const finalCustomerLocation = {
-    longitude: getValidCoordinate(customerLocation?.longitude, etaDestination?.longitude ?? location?.longitude),
-    latitude: getValidCoordinate(customerLocation?.latitude, etaDestination?.latitude ?? location?.latitude)
-  }
+  const finalCustomerLocation = toValidMapPoint(customerLocation) || toValidMapPoint(etaDestination)
+  const restaurantLocation = toValidMapPoint({
+    longitude: fulfillmentOrder?.restaurant?.location?.coordinates?.[0],
+    latitude: fulfillmentOrder?.restaurant?.location?.coordinates?.[1]
+  })
   const encodedRoute = tracking?.eta?.encodedPolyline || liveOrder?.eta?.encodedPolyline || initialOrder?.eta?.encodedPolyline || null
   const rider = liveOrder?.rider || null
   // ----------------------------------
@@ -291,12 +280,7 @@ const OrderConfirmationScreen = (props) => {
   // ----------------------------------
   // 7️⃣ UI
   // ----------------------------------
-  const showDeliveryTime = [
-    ORDER_STATUS_ENUM.ACCEPTED,
-    ORDER_STATUS_ENUM.ASSIGNED,
-    ORDER_STATUS_ENUM.PICKED,
-    'ON_ROUTE'
-  ].includes(orderStatus)
+  const showDeliveryTime = [ORDER_STATUS_ENUM.ACCEPTED, ORDER_STATUS_ENUM.ASSIGNED, ORDER_STATUS_ENUM.PICKED, 'ON_ROUTE'].includes(orderStatus)
 
   const orderStatusContent = loading
     ? <OrderStatusSkeleton />
@@ -333,7 +317,7 @@ const OrderConfirmationScreen = (props) => {
         {orderStatusContent}
 
         {/* DELIVERY DETAILS */}
-        <DeliveryDetailsCard addressLabel={addressLabel} address={address} showMap={showMap} onToggleMap={setShowMap} isPickedUp={isPickUpOrder} mapComponent={<DeliveryMap isPickUpOrder={isPickUpOrder} customerLocation={finalCustomerLocation} riderLocation={riderLocation} encodedPolyline={encodedRoute} showRoute={!isDelivered && isInTransit} />} />
+        <DeliveryDetailsCard addressLabel={addressLabel} address={address} showMap={showMap} onToggleMap={setShowMap} isPickedUp={isPickUpOrder} mapComponent={<DeliveryMap isPickUpOrder={isPickUpOrder} customerLocation={finalCustomerLocation} customerAddress={address} restaurantLocation={restaurantLocation} riderLocation={riderLocation} encodedPolyline={encodedRoute} showRoute={!isDelivered && isInTransit} />} />
         {/* CONTACT COURIER */}
         {rider && !isPickUpOrder && !isDelivered && !isCancelled && <ContactCourierCard onPress={() => handleContactCourier()} contactlessDelivery />}
 
@@ -341,7 +325,7 @@ const OrderConfirmationScreen = (props) => {
         <OrderItemsSection items={orderItems} currencySymbol={currencySymbol} initialExpanded={false} />
 
         <View style={{ height: scale(16) }} />
-{/* </>
+        {/* </>
         )} */}
       </ScrollView>
 

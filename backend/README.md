@@ -1,13 +1,16 @@
 # Backend local de Enatega
 
-Este backend Django ofrece GraphQL para autenticación de desarrollo, el inicio
-multivendedor y el primer módulo del modo single-vendor: configuración pública,
-restaurantes, cuisines, tipos de tienda, zonas de reparto, categorías, productos,
-variaciones, ofertas, banners y consultas de detalle/productos similares. En
-single-vendor también guarda el carrito de cada cliente, calcula el checkout y
-registra pedidos en efectivo para consultar el historial. Los pagos en línea,
-cupones, complementos de productos, horarios programados y la creación/gestión
-de tickets todavía requieren integración.
+Este backend Django ofrece GraphQL para los storefronts multivendedor y
+monovendedor, además de una API para el portal independiente de negocios. El
+portal registra negocios, administra productos y ofertas, recibe pedidos
+multivendedor y monovendedor, permite actualizar estados, gestiona repartidores
+y asigna pedidos al repartidor elegible con menor ETA/distancia dentro de la
+zona. Los pedidos multivendedor y monovendedor se guardan en la base de datos.
+
+El checkout local acepta pago contra entrega. Pagos en línea, cupones,
+complementos de productos, horarios programados y la gestión completa de tickets
+todavía requieren integración. El inicio de sesión con Google funciona para
+cuentas de negocio ya registradas; aún no crea negocios nuevos.
 
 ## Requisitos
 
@@ -72,13 +75,15 @@ teléfono para facilitar las pruebas; el envío y la validación real de código
 OTP por correo/SMS aún requieren integrar un proveedor antes de producción.
 
 Para habilitar el inicio de sesión con Google, crea un OAuth Client ID de tipo
-Web en Google Cloud Console, autoriza los orígenes locales
-`http://localhost:3000` y `http://127.0.0.1:3000`, y configura
-`GOOGLE_CLIENT_ID` en `backend/.env`. El mismo ID público se entrega al cliente
-web desde `webClientID`; Django verifica la firma, audiencia y vigencia del ID
-token antes de iniciar sesión o crear una cuenta. Reinicia el backend tras
-cambiar esta configuración. Sin un Client ID válido, la API informa que Google
-login no está configurado.
+Web en Google Cloud Console y autoriza los orígenes que usarás. Además de los
+orígenes existentes, agrega `http://localhost:3004` para el portal local (o el
+origen público que hayas configurado). Define el mismo ID en
+`GOOGLE_CLIENT_ID` en `backend/.env` y en
+`NEXT_PUBLIC_GOOGLE_CLIENT_ID` en `enatega-business-portal/.env.local`.
+Django verifica la firma, audiencia, vigencia y correo verificado del ID token.
+La cuenta debe coincidir con una cuenta de negocio existente. Reinicia el
+backend y el portal tras cambiar la configuración. Sin un Client ID válido, el
+portal muestra un error claro al usar Google.
 
 ## Conectar las apps
 
@@ -94,6 +99,52 @@ datos. No hay horarios programados configurados, por lo que `getScheduleByDay`
 devuelve una lista vacía y el checkout ofrece únicamente "lo antes posible".
 Búsqueda, favoritos, cupones, pagos en línea y tickets completos siguen
 pendientes.
+
+## Mapas y direcciones
+
+`MAPS_MODE=public` (valor predeterminado) activa búsqueda y geocodificación
+inversa con Nominatim y rutas con nombres de vías desde servicios públicos de
+OpenStreetMap. Requiere conexión a Internet; los servicios públicos pueden
+tener límites, cobertura incompleta y disponibilidad variable, por lo que no
+son una garantía de operación para producción. El modo `mock` sirve para
+pruebas locales, pero no ofrece calles reales ni una dirección por coordenadas.
+
+Pide al cliente una dirección escrita con señas locales y que confirme el pin.
+En comunidades rurales la ruta puede terminar en una vía cercana, no en la
+entrada exacta. Los pedidos antiguos cuya dirección se guardó como texto
+`latitud, longitud` no se corrigen automáticamente; confirma la dirección con
+el cliente antes de despachar. Para uso comercial sostenido, configura un
+proveedor de mapas con cobertura y capacidad adecuadas.
+
+## Portal independiente para negocios
+
+Desde la raíz, ejecuta `Iniciar-Enatega.bat` y elige `K` para iniciar el portal
+localmente en `http://localhost:3004` o publicarlo temporalmente con Cloudflare.
+También se puede iniciar manualmente:
+
+```powershell
+cd enatega-business-portal
+npm ci
+Copy-Item .env.example .env.local
+npm run dev
+```
+
+`NEXT_PUBLIC_API_URL` debe apuntar a la URL base de Django, sin `/graphql`; por
+ejemplo, `http://127.0.0.1:8000`. El lanzador crea `.env.local` si no existe y,
+en modo Internet, entrega la URL HTTPS temporal del backend automáticamente.
+Para despliegues con dominios propios, añade el origen exacto del portal a
+`DJANGO_CORS_ALLOWED_ORIGINS` en `backend/.env` y reinicia Django.
+
+Se puede crear un negocio desde el formulario de registro con email y
+contraseña. Para la prueba local, el comando de datos demo prepara las cuentas:
+
+- Monovendedor: `store@fastfresh.local` / `Store@12345`
+- Multivendedor: `FalafelTmeer@yopmail.com` / `Yalla0014yalla0014@`
+
+Google es opcional; requiere configurar un Client ID propio. Las contraseñas
+del portal se guardan con hash. Antes de exponer el registro a producción,
+habilita verificación/validación del negocio y configura un proveedor de pagos
+si no deseas aceptar únicamente efectivo.
 
 ## Comprobaciones
 

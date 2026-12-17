@@ -1,25 +1,30 @@
 # Auditoría de lo que falta en el backend
 
-Revisado el 16 de diciembre de 2026 contra el código de `backend/` y las
-operaciones GraphQL que consumen las opciones 1, 2 y 3 de
-`Iniciar-Enatega.bat`.
+Actualizado el 17 de diciembre de 2026 contra el código de `backend/` y los
+flujos web y del portal de `Iniciar-Enatega.bat`.
 
 ## Resumen
 
-El backend Django actual es un MVP para autenticación de demostración y lectura
-de parte del catálogo. **No es todavía el backend completo de Enatega**. La
-mayoría de las pantallas administrativas tienen ruta y componentes en Next.js,
-pero sus consultas y mutaciones no existen en el esquema Django. Por eso una
-pantalla puede abrir y, aun así, no poder guardar ni cargar sus datos.
+El backend Django actual es un MVP para autenticación, catálogo y pedidos COD.
+Ahora incluye un portal independiente de negocios con API REST para catálogo,
+ofertas, pedidos y repartidores, además de checkout multivendedor persistente.
+**No es todavía el backend completo de Enatega**: pagos en línea, cupones,
+complementos, suscripciones en vivo y gran parte de los formularios del panel
+administrativo aún requieren integración.
 
 Los flujos paso a paso por módulo, incluyendo los que aún no tienen API, están
 en [diagramas/](./diagramas/README.md).
 El recorrido desde el formulario del panel hasta categorías y productos está
 en [RECORRIDO_NEGOCIO_PRODUCTOS.me](./RECORRIDO_NEGOCIO_PRODUCTOS.me).
 
-La API local está en `/graphql` y `/graphql/`. Además, hay una API REST pequeña
-para mapas en `/api/maps/`. Aún no hay servidor GraphQL de suscripciones,
-endpoint de archivos ni webhook de pagos.
+La API local está en `/graphql` y `/graphql/`. Las funciones del portal están en
+`/api/portal/`; mapas en `/api/maps/`. Aún no hay servidor GraphQL de
+suscripciones, endpoint de archivos ni webhook de pagos.
+
+El portal se inicia desde la opción `K` de `Iniciar-Enatega.bat`:
+`http://localhost:3004` en local, o mediante el enlace temporal de Cloudflare.
+Permite registrar negocios con email/contraseña y, si se configura OAuth,
+iniciar sesión con Google en una cuenta existente.
 
 ### Avance de implementación: direcciones y favoritos de cliente
 
@@ -45,11 +50,13 @@ guardan con hash. Hay login de cliente, tienda, repartidor y administrador
 demo, registro de cliente con email/contraseña, consulta de existencia de email
 y teléfono, y lectura de la sesión de cliente y administrador.
 
-Google Login verifica un ID token si se configura `GOOGLE_CLIENT_ID`. Sin ese
-Client ID no está habilitado. Los códigos de email/SMS no se envían ni se
-verifican; Apple Login tampoco está implementado. El refresh token se incluye en
-la respuesta de login, pero no existe una mutación para renovarlo ni cerrar
-sesión. El campo `permissions` de la sesión está vacío. Las consultas
+Google Login verifica un ID token si se configura `GOOGLE_CLIENT_ID`. El login
+de clientes puede crear cuentas; el portal acepta Google solo para una cuenta
+de negocio ya registrada. Sin ese Client ID no está habilitado. Los códigos de
+email/SMS no se envían ni se verifican; Apple Login tampoco está implementado.
+El refresh token se incluye en la respuesta de login, pero no existe una
+mutación para renovarlo ni cerrar sesión. El campo `permissions` de la sesión
+está vacío. Las consultas
 administrativas `users`, `user` y `usersPaginated` ahora requieren token válido
 con rol `ADMIN`; anónimos y clientes se rechazan. Las demás operaciones
 administrativas aún requieren autorización explícita.
@@ -67,34 +74,40 @@ Django:
 `fetchAllShopTypes` y `zones`.
 
 Hay modelos y datos demo para configuración, restaurantes, categorías,
-productos, variaciones, ofertas, banners, cocinas, tipos de tienda y zonas.
+productos, variaciones, ofertas, banners, cocinas, tipos de tienda y zonas. El
+portal ofrece REST CRUD de productos, una variación/precio principal y ofertas,
+con aislamiento por negocio.
 `profile` y el payload de login devuelven las direcciones persistidas del
 cliente. El modelo local persiste favoritos de restaurantes y `addFavourite`
 los alterna para la cuenta autenticada; `userFavourite` devuelve el catálogo
 activo favorito. La consulta `recentOrderRestaurantsPreview` existe, pero
 siempre devuelve una lista vacía.
-El catálogo no tiene mutaciones de administración: los modelos existentes no
-significan que la API pueda crearlos o editarlos.
+El catálogo no tiene mutaciones GraphQL de administración; las operaciones
+CRUD recién descritas están disponibles solo mediante la API REST del portal.
 
 ### Mutaciones actuales
 
-Estas son **todas las mutaciones raíz** definidas actualmente:
-`ownerLogin`, `login`, `createUser`, `restaurantLogin`, `riderLogin`,
-`emailExist`, `phoneExist`, `metricsGeneral`, `createAddress`, `editAddress`,
-`deleteAddress`, `selectAddress` y `addFavourite`.
+Las mutaciones raíz actuales incluyen `ownerLogin`, `login`, `createUser`,
+`restaurantLogin`, `riderLogin`, `emailExist`, `phoneExist`, `metricsGeneral`,
+`createAddress`, `editAddress`, `deleteAddress`, `selectAddress`,
+`userCartData`, `updateUserCartCount`, `clearCart`,
+`toggleFavoriteFoodSingleVendor` y `placeOrder`. Esta última conserva el
+checkout monovendedor y crea pedidos multivendedor COD cuando recibe un
+restaurante e items.
 
 El esquema no define ninguna suscripción. Por lo tanto, cualquier operación del
 frontend que solicite otra consulta, mutación o suscripción raíz no está
 implementada en esta API, aunque su pantalla y su documento GraphQL existan.
 
-### Prueba simulada de selección de repartidor
+### Selección de repartidor y despacho
 
-Se agregó una función de ranking para pruebas ficticias. Filtra repartidores
-activos, disponibles y de la zona correcta, acepta bicicleta, moto o carro,
-ordena primero la zona inicial de 5 km y luego amplía candidatos hasta 15 km.
-Dentro de cada grupo ordena por ETA, distancia y un desempate estable. Sus cuatro
-pruebas pasan; no asigna pedidos reales ni guarda ubicación, disponibilidad,
-aceptaciones o ETA de rutas.
+El ranking existente se reutiliza en el despacho persistente del portal. Filtra
+repartidores activos, disponibles y de la zona correcta; acepta bicicleta,
+moto o carro; ordena por ETA/distancia en el radio inicial de 5 km y luego
+amplía hasta 15 km. El portal guarda la asignación y reserva al repartidor,
+permite actualizar los estados válidos y libera al repartidor al finalizar o
+cancelar. La ubicación se captura desde el portal; aún no existe actualización
+en vivo ni ETA por ruta real.
 
 ### Mapas y rutas gratuitas (parcial)
 
@@ -121,16 +134,16 @@ sus límites. La simulación no persiste despacho.
 | P0 | Detalle y búsqueda del catálogo | Consultar restaurante y producto por ID/slug; buscar productos en todos los modos; categorías/subcategorías generales; similares, relacionados y populares. | `RestaurantByIdAndSlug`, `GetFoodDetails`, `SearchSingleVendorFoods`, `GetSimilarFoods`, `RelatedItems`, `PopularItems`, `subCategories`. |
 | P0 | Direcciones y perfil | **Direcciones persistentes y CRUD/select implementados. Favoritos de restaurantes implementados en el backend local.** Falta actualizar perfil y preferencias y completar el perfil monovendedor. | `UpdateUser`, `SingleVendorProfile`; favoritos de productos monovendedor. |
 | P0 | Carrito y cálculo | Carrito persistente por usuario; agregar/quitar/actualizar artículos y opciones; validar stock; calcular subtotal, impuestos, entrega, propina, descuentos y mínimo de compra en servidor. | `GetUserCart`, `UserCartData`, `ClearCart`, `UpdateUserCartCount`, `CalculateCheckout`, `Coupon`. |
-| P0 | Checkout y pedidos | Modelos de pedido y líneas; crear pedido de forma transaccional; guardar dirección y precios; cancelar; consultar pedidos activos, anteriores, detalle y seguimiento. | `PlaceOrder`, `SingleVendorPlaceOrder`, `AbortOrder`, `Orders`, `GetUsersActiveOrders`, `GetUsersPastOrders`, `SingleVendorOrderDetailsPage`, `SingleVendorOrderTracking`. |
+| P0 | Checkout y pedidos | **Checkout COD monovendedor y multivendedor, persistencia de pedidos/items, historial, detalle y seguimiento implementados.** Falta cancelación/autoservicio, notificaciones y pagos en línea. | `PlaceOrder`, `SingleVendorPlaceOrder`, `GetUsersActiveOrders`, `GetUsersPastOrders`, `SingleVendorOrderDetailsPage`, `SingleVendorOrderTracking`; no hay `AbortOrder`. |
 | P0 | Pagos | Integración real con Tilopay, Stripe y PayPal; crear y confirmar pagos; verificar firmas de webhook; registrar reembolsos y estados sin confiar en el importe enviado por el cliente. | Checkout, `SingleVendorPaymentSuccess` y flujos de pago de la web. |
 | P0 | Moneda CRC | Configurar CRC/USD seleccionable en servidor; obtener y cachear una tasa oficial; fijar la tasa, moneda e importe convertidos en cada cotización/pedido; y validar que el proveedor de pago contratado acepte CRC. Nada de esto habilita hoy cobros en CRC. | `SAVE_CURRENCY_CONFIGURATION`, checkout y pagos. |
-| P1 | Administración de tiendas | El panel incluye formularios de alta/edición de vendedores y tiendas, tanto en `/general/vendors` como en `/admin/vendor/stores`. En Django faltan CRUD y permisos para vendedores, tiendas, personal, usuarios y repartidores, además de la asociación segura de una cuenta a sus tiendas. | `CreateVendor`, `EditVendor`, `DeleteVendor`, `CreateRestaurant`, `EditRestaurant`, `CreateStaff`, `CreateRider`, `GetVendor`, `RestaurantByOwner`, `UsersPaginated`, `StaffsPaginated`, `RidersPaginated`. |
-| P1 | Administración de catálogo | El panel ofrece formularios en `/admin/store/product-management/category`, `/food`, `/options` y `/add-ons`. En Django faltan mutaciones CRUD para categorías, subcategorías, productos, variaciones/precios, opciones y complementos, con validación y control de disponibilidad. | `CreateFood`, `EditFood`, `DeleteFood`, `CreateCategory`, `EditCategory`, `DeleteCategory`, `CreateOptions`, `CreateAddons`, `CreatePriceForProduct`, `UpdateFoodOutOfStock`. |
-| P1 | Operación de pedidos y repartidores | **Solo existe un ranking simulado** de candidatos. Faltan entidades persistentes de repartidor y pedido, ubicación/estado en vivo, ETA de ruta, ofertas con aceptación/rechazo, asignación transaccional y despacho por zona. | `GetActiveOrders`, `allOrdersPaginated`, `ordersByRestId`, `UpdateStatus`, `AssignRider`, `OrderFilterOptions`, `RidersByZone`. |
+| P1 | Administración de tiendas | El portal registra negocios y cada cuenta administra su perfil/tienda; faltan CRUD de personal, gestión central de todos los vendedores/tiendas y permisos completos del panel administrativo. | `CreateVendor`, `EditVendor`, `DeleteVendor`, `CreateRestaurant`, `EditRestaurant`, `CreateStaff`, `GetVendor`, `RestaurantByOwner`, `UsersPaginated`, `StaffsPaginated`. |
+| P1 | Administración de catálogo | El portal implementa CRUD de productos, una variación/precio principal y ofertas de producto para el negocio autenticado. Faltan subcategorías, opciones, complementos, múltiples variaciones desde la interfaz y las mutaciones administrativas generales. | `CreateFood`, `EditFood`, `DeleteFood`, `CreateCategory`, `EditCategory`, `DeleteCategory`, `CreateOptions`, `CreateAddons`, `CreatePriceForProduct`, `UpdateFoodOutOfStock`. |
+| P1 | Operación de pedidos y repartidores | El portal persiste perfiles de repartidores y asignaciones; aplica transiciones de estado y asignación automática por zona/ETA/distancia. Faltan ubicación en vivo, ETA por ruta, aceptación/rechazo y panel administrativo global. | `GetActiveOrders`, `allOrdersPaginated`, `ordersByRestId`, `UpdateStatus`, `AssignRider`, `OrderFilterOptions`, `RidersByZone`. |
 | P1 | Mapas y geocodificación | API básica de configuración, búsqueda, rutas y simulación implementada e integrada con MapLibre en apps, web y paneles. La simulación no persiste despacho ni ubicación en tiempo real. Para producción se requiere proveedor de teselas/rutas con SLA y configuración CORS de los orígenes reales. | Mapas de ubicación, dirección, zonas, despacho y seguimiento en web y apps. |
 | P1 | Actualizaciones en vivo | WebSockets y autenticación de suscripciones para pedidos, despacho, ubicación del repartidor y mensajes. El endpoint actual usa `GraphQLView` HTTP y no implementa ninguna suscripción. | `SubscriptionOrder`, `SubscriptionDispatcher`, `SubscriptionOrderTracking`, `RiderUpdated`, `SubscriptionRiderLocation`. |
-| P1 | Cupones y promociones | Crear/editar/borrar y validar cupones; reglas de elegibilidad, vigencia, límites y uso; CRUD de ofertas y banners. | `CreateCoupon`, `editCoupon`, `DeleteCoupon`, `createRestaurantCoupon`, `CreateFoodDeal`, `UpdateFoodDeal`, `CreateBanner`, `editBanner`, `DeleteBanner`. |
-| P1 | Zonas y configuración | CRUD de zonas, horarios, ubicación, tarifas y opciones de entrega; actualizar configuración desde el panel con validación y permisos. Hoy se leen zonas/configuración, pero no hay mutaciones para administrarlas. | `CreateZone`, `EditZone`, `DeleteZone`, `UpdateTimings`, `updateDeliveryBoundsAndLocation`, `UpdateDeliveryOptions`, `SAVE_APP_CONFIGURATION`, `SAVE_CURRENCY_CONFIGURATION`. |
+| P1 | Cupones y promociones | El portal permite CRUD de ofertas/descuentos de producto. Faltan cupones y sus reglas de elegibilidad/uso, además del CRUD de banners. | `CreateCoupon`, `editCoupon`, `DeleteCoupon`, `createRestaurantCoupon`, `CreateFoodDeal`, `UpdateFoodDeal`, `CreateBanner`, `editBanner`, `DeleteBanner`. |
+| P1 | Zonas y configuración | El portal configura la zona del negocio, tarifas, mínimo de compra, tiempo estimado y disponibilidad. Falta CRUD global de zonas, horarios y configuración avanzada del panel. | `CreateZone`, `EditZone`, `DeleteZone`, `UpdateTimings`, `updateDeliveryBoundsAndLocation`, `UpdateDeliveryOptions`, `SAVE_APP_CONFIGURATION`, `SAVE_CURRENCY_CONFIGURATION`. |
 | P2 | Finanzas | Cálculo y liquidación de comisiones; libro contable; billeteras; historial y solicitudes de retiro con aprobación y trazabilidad. | `GetEarning`, `TransactionHistory`, `WithdrawRequests`, `CreateWithdrawRequest`, `UpdateWithdrawRequest`, `UpdateCommission`. |
 | P2 | Opiniones y soporte | Guardar reseñas/calificaciones; tickets y mensajes persistentes; permisos por cliente/tienda/administrador; chat en tiempo real. | `GetReviewsByRestaurant`, `ReviewOrder`, `CreateSupportTicket`, `GetSingleSupportTicket`, `GetTicketMessages`, `CreateMessage`, `SendChatMessage`. |
 | P2 | Funciones adicionales | Notificaciones push/email/SMS, referidos, créditos, membresías/suscripciones, propinas, auditoría y reportes/dashboards con datos reales. | `SendNotificationUser`, `GetMyReferralCode`, `GetAllUserCredits`, `GiveUserCredits`, `GetAllSubscriptionPlans`, `CreateSubscription`, `CreateTipping`, `AuditLogs`, consultas `GetDashboard*`. |

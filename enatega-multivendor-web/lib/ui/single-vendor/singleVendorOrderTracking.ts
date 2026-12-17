@@ -18,7 +18,11 @@ export function getGeoJsonCoordinate(
   const longitude = Number(longitudeValue);
   const latitude = Number(latitudeValue);
 
-  return Number.isFinite(latitude) && Number.isFinite(longitude)
+  return Number.isFinite(latitude) &&
+    Number.isFinite(longitude) &&
+    Math.abs(latitude) <= 90 &&
+    Math.abs(longitude) <= 180 &&
+    !(latitude === 0 && longitude === 0)
     ? { lat: latitude, lng: longitude }
     : null;
 }

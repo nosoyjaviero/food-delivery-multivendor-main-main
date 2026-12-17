@@ -3,6 +3,7 @@ from django.core.management.base import BaseCommand, CommandError
 from django.contrib.auth.hashers import make_password
 
 from accounts.models import DemoAccount
+from catalog.models import BusinessProfile, Product, Restaurant
 
 
 DEMO_ACCOUNTS = (
@@ -81,6 +82,44 @@ class Command(BaseCommand):
                 account.save(
                     update_fields=["email_is_verified", "phone_is_verified"]
                 )
+            if role == DemoAccount.Role.STORE:
+                business = BusinessProfile.objects.filter(owner=account).first()
+                if business is None and (
+                    mode != DemoAccount.Mode.SINGLE
+                    or not BusinessProfile.objects.filter(
+                        mode=BusinessProfile.Mode.SINGLE
+                    ).exists()
+                ):
+                    business_name = (
+                        "FastFresh"
+                        if mode == DemoAccount.Mode.SINGLE
+                        else "Falafel Tmeer"
+                    )
+                    restaurant = None
+                    if mode == DemoAccount.Mode.MULTI:
+                        restaurant, _ = Restaurant.objects.get_or_create(
+                            slug="falafel-tmeer",
+                            defaults={
+                                "name": business_name,
+                                "shop_type": Restaurant.ShopType.RESTAURANT,
+                            },
+                        )
+                    business = BusinessProfile.objects.create(
+                        owner=account,
+                        name=business_name,
+                        mode=mode,
+                        restaurant=restaurant,
+                    )
+                    if mode == DemoAccount.Mode.SINGLE:
+                        Product.objects.filter(
+                            business__isnull=True,
+                            category__restaurant__isnull=True,
+                        ).update(business=business)
+                    elif restaurant:
+                        Product.objects.filter(
+                            business__isnull=True,
+                            category__restaurant=restaurant,
+                        ).update(business=business)
 
         self.stdout.write(
             self.style.SUCCESS(

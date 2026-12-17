@@ -9,6 +9,34 @@ import { useLocationContext } from "../context/global/location.context";
 import { useApptheme } from "../context/global/theme.context";
 import UserContext from "../context/global/user.context";
 
+const getMapPoint = (
+  latitudeValue?: string | number | null,
+  longitudeValue?: string | number | null,
+) => {
+  if (
+    latitudeValue === null ||
+    latitudeValue === undefined ||
+    latitudeValue === "" ||
+    longitudeValue === null ||
+    longitudeValue === undefined ||
+    longitudeValue === ""
+  ) {
+    return null;
+  }
+  const latitude = Number(latitudeValue);
+  const longitude = Number(longitudeValue);
+  if (
+    !Number.isFinite(latitude) ||
+    !Number.isFinite(longitude) ||
+    Math.abs(latitude) > 90 ||
+    Math.abs(longitude) > 180 ||
+    (latitude === 0 && longitude === 0)
+  ) {
+    return null;
+  }
+  return { latitude, longitude };
+};
+
 const useOrderDetail = () => {
   // Hooks
   const { appTheme } = useApptheme();
@@ -50,25 +78,26 @@ const useOrderDetail = () => {
     }
   }, [loadingAssigned, assignedOrders]);
   const deliveryAddressPin = {
-    label: "Delivery Address",
-    location: {
-      latitude: +order?.deliveryAddress?.location?.coordinates[1] || 0,
-      longitude: +order?.deliveryAddress?.location?.coordinates[0] || 0,
-    },
+    label:
+      order?.deliveryAddress?.deliveryAddress?.trim() || "Customer address",
+    location: getMapPoint(
+      order?.deliveryAddress?.location?.coordinates?.[1],
+      order?.deliveryAddress?.location?.coordinates?.[0],
+    ),
   };
   const restaurantAddressPin = {
-    label: "Restaurant Address",
-    location: {
-      latitude: +order?.restaurant?.location?.coordinates[1] || 0,
-      longitude: +order?.restaurant?.location?.coordinates[0] || 0,
-    },
+    label:
+      order?.restaurant?.address?.trim() ||
+      order?.restaurant?.name ||
+      "Restaurant",
+    location: getMapPoint(
+      order?.restaurant?.location?.coordinates?.[1],
+      order?.restaurant?.location?.coordinates?.[0],
+    ),
   };
   const locationPin = {
     label: "Current Location",
-    location: {
-      latitude: +location?.latitude || 0,
-      longitude: +location?.longitude || 0,
-    },
+    location: getMapPoint(location?.latitude, location?.longitude),
   };
 
   return {

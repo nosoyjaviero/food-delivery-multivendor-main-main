@@ -81,6 +81,16 @@ Internet, el enlace publico es distinto y temporal.
 | `G` | App de cliente monovendedor web | `http://localhost:8086` | URL web de Cloudflare + API |
 | `I` | Web de pedidos monovendedor | `http://localhost:3003` | URL web de Cloudflare + API |
 | `J` | Acceso directo de Rider | Expo, puerto `8087` | Rider Android por Expo Tunnel + API |
+| `K` | Portal de negocios | `http://localhost:3004` | URL web de Cloudflare + API |
+
+El portal de negocios permite registrar un negocio monovendedor o
+multivendedor, administrar su catálogo/ofertas, atender pedidos, administrar
+sus repartidores y configurar la entrega. Para iniciarlo, selecciona `K` y
+elige Local o Internet. Para arrancarlo manualmente, configura
+`NEXT_PUBLIC_API_URL` en `enatega-business-portal/.env.local` con la URL base
+del backend; en Internet usa la URL HTTPS temporal que imprime el lanzador.
+Para una URL propia, configura también ese dominio en
+`DJANGO_CORS_ALLOWED_ORIGINS` del backend.
 
 Las opciones `B`, `C`, `D` y `H` siguen generando APKs locales; `E` sigue siendo
 la limpieza segura. No crean tuneles ni preguntan el modo de acceso.

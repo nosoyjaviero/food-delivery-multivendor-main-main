@@ -102,6 +102,7 @@ export default function OrderCheckoutScreen() {
   const [routeCoordinates, setRouteCoordinates] = useState<
     { lat: number; lng: number }[]
   >([]);
+  const [routeRoadNames, setRouteRoadNames] = useState<string[]>([]);
   const [routeError, setRouteError] = useState("");
 
   // Coupon
@@ -390,6 +391,7 @@ export default function OrderCheckoutScreen() {
       !destination.lng
     ) {
       setRouteCoordinates([]);
+      setRouteRoadNames([]);
       setRouteError("");
       return;
     }
@@ -397,6 +399,7 @@ export default function OrderCheckoutScreen() {
     const baseUrl = getMapsApiBaseUrl();
     if (!baseUrl) {
       setRouteCoordinates([]);
+      setRouteRoadNames([]);
       setRouteError("Map routes are not configured for this web app.");
       return;
     }
@@ -441,11 +444,20 @@ export default function OrderCheckoutScreen() {
             lng: longitude,
           })),
         );
+        setRouteRoadNames(
+          Array.isArray(payload.roadNames)
+            ? payload.roadNames.filter(
+                (name: unknown): name is string =>
+                  typeof name === "string" && name.trim().length > 0,
+              )
+            : [],
+        );
         setRouteError("");
       } catch (error) {
         if (controller.signal.aborted) return;
         console.error("Could not load checkout route:", error);
         setRouteCoordinates([]);
+        setRouteRoadNames([]);
         setRouteError("The delivery route could not be calculated.");
       }
     };
@@ -960,7 +972,9 @@ export default function OrderCheckoutScreen() {
       <div className="relative">
         <MapTrackingComponent
           destination={destination}
+          destinationLabel={userAddress?.deliveryAddress}
           origin={origin}
+          routeRoadNames={routeRoadNames}
           routeCoordinates={routeCoordinates}
           requireBackendRoute
           height="35vh"

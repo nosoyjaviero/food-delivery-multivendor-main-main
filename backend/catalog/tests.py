@@ -1,24 +1,186 @@
+import json
+from datetime import date, timedelta
+from decimal import Decimal
+from io import StringIO
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from django.core import signing
+from django.core.management import call_command
+from django.contrib.auth.hashers import make_password
 from django.utils import timezone
-from django.test import SimpleTestCase, override_settings
+from django.test import SimpleTestCase, TestCase, override_settings
 from graphene_django.utils.testing import GraphQLTestCase
 
 from accounts.models import DemoAccount
 from .models import (
     Banner,
+    BusinessProfile,
     Category,
     Cuisine,
     DeliveryZone,
+    ExchangeRate,
+    BusinessPushDevice,
+    MultiVendorOrder,
     Product,
     ProductDeal,
     ProductVariation,
     Restaurant,
+    RiderProfile,
     ShopType,
     StoreConfiguration,
 )
 from .services.rider_dispatch import RiderCandidate, rank_rider_candidates
+from .services.exchange_rate import ExchangeRateUnavailable
+
+
+class ExchangeRateApiTests(TestCase):
+    @patch(
+        "catalog.services.exchange_rate._fetch_hacienda_rate",
+        return_value=(Decimal("439.8500"), Decimal("445.2700"), date(2026, 12, 17)),
+    )
+    def test_exchange_rate_endpoint_returns_official_buy_sell_and_date(self, fetch):
+        response = self.client.get("/api/exchange-rate")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["baseCurrency"], "CRC")
+        self.assertEqual(response.json()["quoteCurrency"], "USD")
+        self.assertEqual(response.json()["sellRate"], "445.2700")
+        self.assertEqual(response.json()["rateType"], "venta")
+        self.assertEqual(response.json()["effectiveDate"], "2026-12-17")
+        self.assertFalse(response.json()["isStale"])
+        fetch.assert_called_once_with()
+
+    @patch(
+        "catalog.services.exchange_rate._fetch_hacienda_rate",
+        side_effect=ExchangeRateUnavailable("Hacienda unavailable."),
+    )
+    def test_exchange_rate_endpoint_marks_last_good_value_as_stale(self, _fetch):
+        rate = ExchangeRate.objects.create(
+            buy_rate="439.8500",
+            sell_rate="445.2700",
+            effective_date=date(2026, 12, 16),
+        )
+        ExchangeRate.objects.filter(pk=rate.pk).update(
+            fetched_at=timezone.now() - timedelta(days=1)
+        )
+
+        response = self.client.get("/api/exchange-rate")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.json()["isStale"])
+        self.assertEqual(response.json()["sellRate"], "445.2700")
+
+    @patch(
+        "catalog.services.exchange_rate._fetch_hacienda_rate",
+        side_effect=ExchangeRateUnavailable("Hacienda unavailable."),
+    )
+    def test_exchange_rate_endpoint_returns_error_without_a_cached_rate(self, _fetch):
+        response = self.client.get("/api/exchange-rate")
+
+        self.assertEqual(response.status_code, 503)
+        self.assertEqual(
+            response.json()["error"]["code"], "EXCHANGE_RATE_UNAVAILABLE"
+        )
+
+
+class CurrencyConversionCommandTests(TestCase):
+    def test_command_converts_current_catalog_and_rates_once(self):
+        StoreConfiguration.objects.create(
+            currency="USD",
+            currency_symbol="$",
+            delivery_rate="2.50",
+        )
+        owner = DemoAccount.objects.create(
+            identifier="currency-owner@example.test",
+            role=DemoAccount.Role.STORE,
+            mode=DemoAccount.Mode.MULTI,
+            password_hash="unused",
+            name="Currency Owner",
+        )
+        restaurant = Restaurant.objects.create(
+            name="Currency Kitchen",
+            slug="currency-kitchen",
+            minimum_order="10.00",
+        )
+        business = BusinessProfile.objects.create(
+            owner=owner,
+            name=restaurant.name,
+            mode=BusinessProfile.Mode.MULTI,
+            restaurant=restaurant,
+            delivery_settings={"deliveryRate": "1.25"},
+        )
+        category = Category.objects.create(
+            restaurant=restaurant,
+            name="Meals",
+            slug="currency-meals",
+        )
+        product = Product.objects.create(
+            business=business,
+            category=category,
+            title="Currency Meal",
+            slug="currency-meal",
+        )
+        variation = ProductVariation.objects.create(
+            product=product,
+            title="Regular",
+            price="5.00",
+        )
+        fixed_deal = ProductDeal.objects.create(
+            variation=variation,
+            section=ProductDeal.Section.WEEKLY,
+            discount_type=ProductDeal.DiscountType.FIXED,
+            discount_value="1.00",
+        )
+        percentage_product = Product.objects.create(
+            business=business,
+            category=category,
+            title="Percentage Meal",
+            slug="percentage-meal",
+        )
+        percentage_variation = ProductVariation.objects.create(
+            product=percentage_product,
+            title="Regular",
+            price="8.00",
+        )
+        percentage_deal = ProductDeal.objects.create(
+            variation=percentage_variation,
+            section=ProductDeal.Section.NEW_OFFERS,
+            discount_type=ProductDeal.DiscountType.PERCENTAGE,
+            discount_value="10.00",
+        )
+        rate = SimpleNamespace(
+            sell_rate=Decimal("500.0000"),
+            effective_date=date(2026, 12, 17),
+        )
+
+        with patch(
+            "catalog.management.commands.convert_prices_to_crc.get_exchange_rate",
+            return_value=(rate, False),
+        ):
+            call_command("convert_prices_to_crc", stdout=StringIO())
+
+        configuration = StoreConfiguration.objects.get(pk=1)
+        configuration.refresh_from_db()
+        variation.refresh_from_db()
+        fixed_deal.refresh_from_db()
+        percentage_deal.refresh_from_db()
+        restaurant.refresh_from_db()
+        business.refresh_from_db()
+        self.assertEqual(configuration.currency, "CRC")
+        self.assertEqual(configuration.currency_symbol, "₡")
+        self.assertEqual(configuration.delivery_rate, Decimal("1250.00"))
+        self.assertEqual(variation.price, Decimal("2500.00"))
+        self.assertEqual(fixed_deal.discount_value, Decimal("500.00"))
+        self.assertEqual(percentage_deal.discount_value, Decimal("10.00"))
+        self.assertEqual(restaurant.minimum_order, Decimal("5000.00"))
+        self.assertEqual(business.delivery_settings["deliveryRate"], "625.00")
+
+        with patch(
+            "catalog.management.commands.convert_prices_to_crc.get_exchange_rate"
+        ) as fetch:
+            call_command("convert_prices_to_crc", stdout=StringIO())
+        fetch.assert_not_called()
 
 
 class MapApiTests(SimpleTestCase):
@@ -46,7 +208,7 @@ class MapApiTests(SimpleTestCase):
         )
 
     @override_settings(MAPS_MODE="mock")
-    def test_mock_reverse_geocode_returns_coordinates_without_external_services(self):
+    def test_mock_reverse_geocode_does_not_mislabel_coordinates_as_an_address(self):
         response = self.client.get(
             "/api/maps/reverse-geocode",
             {"latitude": "8.6295", "longitude": "-83.1576"},
@@ -54,10 +216,8 @@ class MapApiTests(SimpleTestCase):
 
         self.assertEqual(response.status_code, 200)
         self.assertTrue(response.json()["success"])
-        self.assertEqual(
-            response.json()["data"]["formattedAddress"],
-            "8.629500, -83.157600",
-        )
+        self.assertEqual(response.json()["data"]["status"], "ZERO_RESULTS")
+        self.assertIsNone(response.json()["data"]["formattedAddress"])
         self.assertIsNone(response.json()["data"]["city"])
 
     @override_settings(MAPS_MODE="mock")
@@ -75,7 +235,14 @@ class MapApiTests(SimpleTestCase):
         "catalog.services.map_provider._fetch_json",
         return_value={
             "display_name": "San José, Costa Rica",
-            "address": {"city": "San José"},
+            "address": {
+                "road": "Avenida Central",
+                "house_number": "101",
+                "neighbourhood": "Catedral",
+                "city": "San José",
+                "state": "San José",
+                "country": "Costa Rica",
+            },
         },
     )
     def test_public_reverse_geocode_returns_address_and_city(self, fetch):
@@ -91,7 +258,7 @@ class MapApiTests(SimpleTestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(
             response.json()["data"]["formattedAddress"],
-            "San José, Costa Rica",
+            "Avenida Central 101, Catedral, San José, Costa Rica",
         )
         self.assertEqual(response.json()["data"]["city"], "San José")
         self.assertIn("accept-language=es", fetch.call_args.args[0])
@@ -185,6 +352,16 @@ class MapApiTests(SimpleTestCase):
                     "geometry": {
                         "coordinates": [[-84.0796, 9.9325], [-84.1165, 9.9982]]
                     },
+                    "legs": [
+                        {
+                            "steps": [
+                                {"name": "Avenida Central"},
+                                {"name": ""},
+                                {"name": "Ruta Nacional 2"},
+                                {"name": "Avenida Central"},
+                            ]
+                        }
+                    ],
                 }
             ],
         },
@@ -204,8 +381,13 @@ class MapApiTests(SimpleTestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json()["distanceMeters"], 1234)
         self.assertEqual(response.json()["durationSeconds"], 600)
+        self.assertEqual(
+            response.json()["roadNames"],
+            ["Avenida Central", "Ruta Nacional 2"],
+        )
         self.assertEqual(response.json()["source"], "public")
         self.assertIn("routed-bike", fetch.call_args.args[0])
+        self.assertIn("steps=true", fetch.call_args.args[0])
 
     @override_settings(MAPS_MODE="mock", DEBUG=True)
     def test_demo_dispatch_ranks_only_available_riders_and_does_not_assign(self):
@@ -311,8 +493,8 @@ class SingleVendorDiscoveryTests(GraphQLTestCase):
         )
         Banner.objects.create(title="Welcome", file="https://example.com/banner.png")
         StoreConfiguration.objects.create(
-            currency="USD",
-            currency_symbol="$",
+            currency="CRC",
+            currency_symbol="₡",
             delivery_rate="2.50",
         )
         restaurant = Restaurant.objects.create(
@@ -503,8 +685,8 @@ class SingleVendorDiscoveryTests(GraphQLTestCase):
 
         self.assertResponseNoErrors(response)
         configuration = response.json()["data"]["configuration"]
-        self.assertEqual(configuration["currency"], "USD")
-        self.assertEqual(configuration["currencySymbol"], "$")
+        self.assertEqual(configuration["currency"], "CRC")
+        self.assertEqual(configuration["currencySymbol"], "₡")
         self.assertEqual(configuration["deliveryRate"], 2.5)
         shared = response.json()["data"]["shared"]
         self.assertEqual(shared["_id"], configuration["_id"])
@@ -1108,3 +1290,415 @@ class MultiVendorDiscoveryTests(GraphQLTestCase):
             zones[0]["location"]["coordinates"],
             self.zone.location["coordinates"],
         )
+
+
+class BusinessPortalApiTests(TestCase):
+    def setUp(self):
+        self.zone = DeliveryZone.objects.create(title="Downtown")
+        self.owner = DemoAccount.objects.create(
+            identifier="owner@example.test",
+            role=DemoAccount.Role.STORE,
+            mode=DemoAccount.Mode.MULTI,
+            password_hash=make_password("owner-password"),
+            name="Store Owner",
+        )
+        self.restaurant = Restaurant.objects.create(
+            name="Portal Kitchen",
+            slug="portal-kitchen",
+            location={"coordinates": [-84.0, 9.0]},
+            tax="5.00",
+        )
+        StoreConfiguration.objects.create(delivery_rate="2.00")
+        self.business = BusinessProfile.objects.create(
+            owner=self.owner,
+            name=self.restaurant.name,
+            mode=BusinessProfile.Mode.MULTI,
+            restaurant=self.restaurant,
+            delivery_zone=self.zone,
+        )
+        self.customer = DemoAccount.objects.create(
+            identifier="customer@example.test",
+            role=DemoAccount.Role.CUSTOMER,
+            mode=DemoAccount.Mode.MULTI,
+            password_hash=make_password("customer-password"),
+            name="Portal Customer",
+        )
+        self.category = Category.objects.create(
+            restaurant=self.restaurant,
+            name="Meals",
+            slug="meals",
+        )
+        self.product = Product.objects.create(
+            business=self.business,
+            category=self.category,
+            title="Rice Bowl",
+            slug="portal-rice-bowl",
+        )
+        self.variation = ProductVariation.objects.create(
+            product=self.product,
+            title="Regular",
+            price="5.00",
+        )
+        self.owner_token = signing.dumps(
+            str(self.owner.pk), salt="enatega.local.access"
+        )
+        self.customer_token = signing.dumps(
+            str(self.customer.pk), salt="enatega.local.access"
+        )
+
+    def _api(self, path, method="get", data=None, token=None):
+        request = getattr(self.client, method)
+        kwargs = {}
+        if token:
+            kwargs["HTTP_AUTHORIZATION"] = f"Bearer {token}"
+        if data is not None:
+            kwargs.update(
+                data=json.dumps(data),
+                content_type="application/json",
+            )
+        return request(path, **kwargs)
+
+    def test_registration_login_and_business_product_isolation(self):
+        registered = self._api(
+            "/api/portal/auth/register",
+            "post",
+            {
+                "name": "First Owner",
+                "businessName": "First Shop",
+                "identifier": "first@example.test",
+                "password": "secure-pass-123",
+                "mode": "MULTI",
+            },
+        )
+        self.assertEqual(registered.status_code, 201)
+        token = registered.json()["token"]
+        self.assertEqual(registered.json()["user"]["businessName"], "First Shop")
+
+        product = self._api(
+            "/api/portal/products",
+            "post",
+            {
+                "title": "Fresh Juice",
+                "categoryName": "Drinks",
+                "price": "3.25",
+            },
+            token,
+        )
+        self.assertEqual(product.status_code, 201, product.content)
+        self.assertEqual(product.json()["product"]["title"], "Fresh Juice")
+        variation_id = product.json()["product"]["variations"][0]["id"]
+
+        offer = self._api(
+            "/api/portal/offers",
+            "post",
+            {
+                "title": "Launch discount",
+                "variationId": variation_id,
+                "section": "NEW_OFFERS",
+                "discountType": "PERCENTAGE",
+                "discountValue": 10,
+                "isActive": True,
+            },
+            token,
+        )
+        self.assertEqual(offer.status_code, 201, offer.content)
+        offer_id = offer.json()["offer"]["id"]
+        offers = self._api("/api/portal/offers", token=token)
+        self.assertEqual(offers.json()["offers"][0]["title"], "Launch discount")
+        updated_offer = self._api(
+            f"/api/portal/offers/{offer_id}",
+            "put",
+            {"discountValue": 15, "isActive": False},
+            token,
+        )
+        self.assertEqual(updated_offer.status_code, 200)
+        self.assertFalse(updated_offer.json()["offer"]["isActive"])
+        deleted_offer = self._api(
+            f"/api/portal/offers/{offer_id}",
+            "delete",
+            token=token,
+        )
+        self.assertEqual(deleted_offer.status_code, 200)
+
+        rider = self._api(
+            "/api/portal/riders",
+            "post",
+            {
+                "name": "New Rider",
+                "identifier": "rider@example.test",
+                "password": "rider-pass-123",
+                "phone": "+506 5555",
+                "vehicleType": "motorbike",
+                "isAvailable": True,
+                "latitude": 9,
+                "longitude": -84,
+            },
+            token,
+        )
+        self.assertEqual(rider.status_code, 201, rider.content)
+        rider_id = rider.json()["rider"]["id"]
+        updated_rider = self._api(
+            f"/api/portal/riders/{rider_id}",
+            "put",
+            {"isAvailable": False, "latitude": 9.1, "longitude": -84.1},
+            token,
+        )
+        self.assertEqual(updated_rider.status_code, 200, updated_rider.content)
+        self.assertFalse(updated_rider.json()["rider"]["isAvailable"])
+
+        other = self._api(
+            "/api/portal/auth/register",
+            "post",
+            {
+                "name": "Second Owner",
+                "businessName": "Second Shop",
+                "identifier": "second@example.test",
+                "password": "secure-pass-456",
+                "mode": "MULTI",
+            },
+        )
+        self.assertEqual(other.status_code, 201)
+        other_products = self._api(
+            "/api/portal/products",
+            token=other.json()["token"],
+        )
+        self.assertEqual(other_products.status_code, 200)
+        self.assertEqual(other_products.json()["products"], [])
+
+        login = self._api(
+            "/api/portal/auth/login",
+            "post",
+            {
+                "identifier": "first@example.test",
+                "password": "secure-pass-123",
+            },
+        )
+        self.assertEqual(login.status_code, 200)
+        denied = self._api("/api/portal/products")
+        self.assertEqual(denied.status_code, 401)
+
+    def test_delivery_settings_update_storefront_and_reject_invalid_values(self):
+        response = self._api(
+            "/api/portal/settings",
+            "put",
+            {
+                "businessName": "Updated Kitchen",
+                "minimumOrder": "15.00",
+                "deliveryTime": 45,
+                "freeDelivery": True,
+            },
+            self.owner_token,
+        )
+        self.assertEqual(response.status_code, 200, response.content)
+        self.restaurant.refresh_from_db()
+        self.assertEqual(self.restaurant.name, "Updated Kitchen")
+        self.assertEqual(self.restaurant.minimum_order, 15)
+        self.assertEqual(self.restaurant.delivery_time, 45)
+        self.assertTrue(self.restaurant.free_delivery)
+
+        invalid = self._api(
+            "/api/portal/settings",
+            "put",
+            {"businessName": "Should Roll Back", "deliveryTime": 500},
+            self.owner_token,
+        )
+        self.assertEqual(invalid.status_code, 400)
+        self.business.refresh_from_db()
+        self.assertEqual(self.business.name, "Updated Kitchen")
+
+    def test_multivendor_checkout_is_listed_and_best_rider_is_assigned(self):
+        near_rider = DemoAccount.objects.create(
+            identifier="near-rider@example.test",
+            role=DemoAccount.Role.RIDER,
+            mode=DemoAccount.Mode.MULTI,
+            password_hash=make_password("rider-password"),
+            name="Near Rider",
+        )
+        far_rider = DemoAccount.objects.create(
+            identifier="far-rider@example.test",
+            role=DemoAccount.Role.RIDER,
+            mode=DemoAccount.Mode.MULTI,
+            password_hash=make_password("rider-password"),
+            name="Far Rider",
+        )
+        RiderProfile.objects.create(
+            account=near_rider,
+            business=self.business,
+            zone=self.zone,
+            vehicle_type=RiderProfile.VehicleType.MOTORBIKE,
+            is_available=True,
+            latitude="9.001000",
+            longitude="-84.001000",
+        )
+        RiderProfile.objects.create(
+            account=far_rider,
+            business=self.business,
+            zone=self.zone,
+            vehicle_type=RiderProfile.VehicleType.CAR,
+            is_available=True,
+            latitude="9.040000",
+            longitude="-84.040000",
+        )
+        response = self.client.post(
+            "/graphql",
+            data=json.dumps(
+                {
+                    "query": """
+                      mutation PlaceOrder(
+                        $restaurant: String!, $orderInput: [OrderInput!]!,
+                        $address: AddressInput!, $orderDate: String!
+                      ) {
+                        placeOrder(
+                          restaurant: $restaurant, orderInput: $orderInput,
+                          paymentMethod: "COD", tipping: 1, taxationAmount: 0.5,
+                          address: $address, orderDate: $orderDate,
+                          isPickedUp: false, deliveryCharges: 2
+                        ) {
+                          orderId orderStatus orderAmount
+                          restaurant { name }
+                          items { title quantity variation { price } }
+                        }
+                      }
+                    """,
+                    "variables": {
+                        "restaurant": str(self.restaurant.pk),
+                        "orderInput": [
+                            {
+                                "food": str(self.product.pk),
+                                "variation": str(self.variation.pk),
+                                "quantity": 2,
+                                "addons": [],
+                            }
+                        ],
+                        "address": {
+                            "label": "Home",
+                            "deliveryAddress": "Main Street",
+                            "details": "",
+                            "longitude": "-84.0",
+                            "latitude": "9.0",
+                        },
+                        "orderDate": timezone.now().isoformat(),
+                    },
+                }
+            ),
+            content_type="application/json",
+            HTTP_AUTHORIZATION=f"Bearer {self.customer_token}",
+        )
+        self.assertEqual(response.status_code, 200)
+        payload = response.json()
+        self.assertNotIn("errors", payload, payload)
+        placed = payload["data"]["placeOrder"]
+        self.assertEqual(placed["orderStatus"], "PENDING")
+        self.assertEqual(placed["orderAmount"], 13.5)
+        self.assertEqual(placed["items"][0]["variation"]["price"], 5)
+
+        orders = self._api(
+            "/api/portal/orders",
+            token=self.owner_token,
+        )
+        self.assertEqual(orders.status_code, 200)
+        self.assertEqual(orders.json()["orders"][0]["id"], placed["orderId"])
+
+        assigned = self._api(
+            f"/api/portal/orders/{placed['orderId']}/assign-best-rider",
+            "post",
+            {},
+            self.owner_token,
+        )
+        self.assertEqual(assigned.status_code, 200, assigned.content)
+        self.assertEqual(
+            assigned.json()["assignedRider"]["id"], str(near_rider.pk)
+        )
+        near_rider_profile = RiderProfile.objects.get(account=near_rider)
+        self.assertFalse(near_rider_profile.is_available)
+        tracking = self.client.post(
+            "/graphql",
+            data=json.dumps(
+                {
+                    "query": """
+                      query TrackMultiOrder($orderId: String!, $id: ID!) {
+                        getUsersActiveOrders(limit: 10, page: 1) {
+                          orderId restaurant { name } items { title quantity }
+                        }
+                        orderDetailsPage(orderId: $orderId) {
+                          success rawOrder {
+                            orderId restaurant { name }
+                            items { title variation { price discounted } }
+                          }
+                        }
+                        orderTracking(id: $id) {
+                          orderId status riderLocation { latitude longitude }
+                        }
+                      }
+                    """,
+                    "variables": {
+                        "orderId": placed["orderId"],
+                        "id": placed["orderId"],
+                    },
+                }
+            ),
+            content_type="application/json",
+            HTTP_AUTHORIZATION=f"Bearer {self.customer_token}",
+        )
+        self.assertEqual(tracking.status_code, 200)
+        tracking_data = tracking.json()
+        self.assertNotIn("errors", tracking_data, tracking_data)
+        tracked_order = tracking_data["data"]["orderDetailsPage"]["rawOrder"]
+        self.assertEqual(tracked_order["restaurant"]["name"], "Portal Kitchen")
+        self.assertEqual(tracked_order["items"][0]["variation"]["price"], 5)
+        self.assertEqual(
+            tracking_data["data"]["orderTracking"]["riderLocation"]["latitude"],
+            9.001,
+        )
+
+        transition = self._api(
+            f"/api/portal/orders/{placed['orderId']}",
+            "patch",
+            {"status": "CONFIRMED"},
+            self.owner_token,
+        )
+        self.assertEqual(transition.status_code, 200)
+        invalid_transition = self._api(
+            f"/api/portal/orders/{placed['orderId']}",
+            "patch",
+            {"status": "DELIVERED"},
+            self.owner_token,
+        )
+        self.assertEqual(invalid_transition.status_code, 409)
+
+        device = self._api(
+            "/api/portal/notifications/devices",
+            "post",
+            {
+                "expoPushToken": "ExponentPushToken[test-device]",
+                "platform": "android",
+            },
+            self.owner_token,
+        )
+        self.assertEqual(device.status_code, 201, device.content)
+        with patch(
+            "catalog.services.business_notifications._post_expo_messages",
+            return_value={"data": [{"status": "ok"}]},
+        ) as send_push:
+            with self.captureOnCommitCallbacks(execute=True):
+                payment_update = self._api(
+                    f"/api/portal/orders/{placed['orderId']}",
+                    "patch",
+                    {"paymentStatus": "PAID"},
+                    self.owner_token,
+                )
+            self.assertEqual(payment_update.status_code, 200)
+            self.assertEqual(payment_update.json()["order"]["paymentStatus"], "PAID")
+            self.assertEqual(send_push.call_count, 1)
+            self.assertEqual(
+                send_push.call_args.args[0][0]["data"]["event"], "payment"
+            )
+
+        removed = self._api(
+            "/api/portal/notifications/devices",
+            "delete",
+            {"expoPushToken": "ExponentPushToken[test-device]"},
+            self.owner_token,
+        )
+        self.assertEqual(removed.status_code, 200)
+        self.assertTrue(removed.json()["deleted"])

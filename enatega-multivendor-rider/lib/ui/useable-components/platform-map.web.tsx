@@ -18,8 +18,7 @@ import type {
 
 export type { LatLng, MapStyleElement, MapViewRef };
 
-export const MAP_STYLE_LIGHT =
-  "https://tiles.openfreemap.org/styles/liberty";
+export const MAP_STYLE_LIGHT = "https://tiles.openfreemap.org/styles/liberty";
 export const MAP_STYLE_DARK = "https://tiles.openfreemap.org/styles/dark";
 export const PROVIDER_DEFAULT = "maplibre";
 
@@ -31,7 +30,8 @@ const MAPS_API_BASE_URL = process.env.EXPO_PUBLIC_MAPS_API_URL?.replace(
 const toCssDimension = (
   value: ViewStyle["height"],
   fallback: number | string,
-) => (typeof value === "number" || typeof value === "string" ? value : fallback);
+) =>
+  typeof value === "number" || typeof value === "string" ? value : fallback;
 
 let mapElementSequence = 0;
 const MapContext = createContext<{
@@ -136,7 +136,10 @@ const MapView = React.forwardRef<MapViewRef, MapViewProps>((props, ref) => {
         ? [initialRegion.longitude, initialRegion.latitude]
         : [-84.0907, 9.9281],
       zoom: initialRegion?.latitudeDelta
-        ? Math.max(2, Math.min(19, Math.log2(360 / initialRegion.latitudeDelta)))
+        ? Math.max(
+            2,
+            Math.min(19, Math.log2(360 / initialRegion.latitudeDelta)),
+          )
         : 13,
       attributionControl: false,
       dragPan: options.scrollEnabled ?? true,
@@ -233,7 +236,7 @@ const MapView = React.forwardRef<MapViewRef, MapViewProps>((props, ref) => {
             textAlign: "center",
           }}
         >
-            No se pudo cargar el mapa. Verifica tu conexión a internet.
+          No se pudo cargar el mapa. Verifica tu conexión a internet.
         </div>
       )}
       <MapContext.Provider value={{ map, ready }}>
@@ -307,7 +310,16 @@ const MarkerComponent = ({
     return () => {
       marker.remove();
     };
-  }, [context?.map, context?.ready, id, longitude, latitude, title, description, onPress]);
+  }, [
+    context?.map,
+    context?.ready,
+    id,
+    longitude,
+    latitude,
+    title,
+    description,
+    onPress,
+  ]);
 
   return null;
 };
@@ -326,6 +338,7 @@ interface MapViewDirectionsProps {
     distance: number;
     duration: number;
     coordinates: LatLng[];
+    roadNames: string[];
   }) => void;
   onError?: (error: Error) => void;
 }
@@ -435,6 +448,12 @@ export const MapViewDirections = ({
             latitude,
             longitude,
           })),
+          roadNames: Array.isArray(payload?.roadNames)
+            ? payload.roadNames.filter(
+                (name: unknown): name is string =>
+                  typeof name === "string" && name.trim().length > 0,
+              )
+            : [],
         });
       })
       .catch((error: unknown) => {
@@ -470,4 +489,3 @@ export const MapViewDirections = ({
 
   return null;
 };
-

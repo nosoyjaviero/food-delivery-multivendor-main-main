@@ -42,10 +42,12 @@ echo  G. App de cliente monovendedor en navegador
 echo  H. Generar APK local de cliente monovendedor
 echo  I. Web de pedidos monovendedor
 echo  J. Prueba remota de repartidor (Cloudflare)
+echo  K. Portal de negocios
 echo  0. Salir
 echo.
-choice /C 123456789ABCDEFGHIJ0 /N /M "Selecciona una opcion: "
-if errorlevel 20 exit /b 0
+choice /C 123456789ABCDEFGHIJK0 /N /M "Selecciona una opcion: "
+if errorlevel 21 exit /b 0
+if errorlevel 20 goto business_portal
 if errorlevel 19 goto rider_remote
 if errorlevel 18 goto single_web
 if errorlevel 17 goto customer_single_apk
@@ -146,6 +148,18 @@ set "APP_NEXT_DIST_DIR=.next-single"
 set "APP_RUNTIME_BIN=next.cmd"
 set "START_COMMAND=npm run dev -- --port 3003"
 set "APP_URL=http://localhost:3003"
+goto launch
+
+:business_portal
+set "APP_DIR=enatega-business-portal"
+set "APP_NAME=Portal de negocios"
+set "APP_PORT=3004"
+set "APP_VENDOR_MODE=MULTI"
+set "APP_IS_WEB=true"
+set "APP_NEXT_DIST_DIR=.next"
+set "APP_RUNTIME_BIN=next.cmd"
+set "START_COMMAND=npm run dev -- --port 3004"
+set "APP_URL=http://localhost:3004"
 goto launch
 
 :multi_admin
@@ -363,6 +377,7 @@ pushd "%~dp0%APP_DIR%"
 if /I "%APP_DIR%"=="enatega-multivendor-web" call :ensure_next_env
 if /I "%APP_DIR%"=="enatega-multivendor-admin" call :ensure_next_env
 if /I "%APP_DIR%"=="enatega-singlevendor-admin" call :ensure_next_env
+if /I "%APP_DIR%"=="enatega-business-portal" call :ensure_next_env
 if errorlevel 1 (
     echo.
     echo No se pudo preparar la configuracion local de la API.

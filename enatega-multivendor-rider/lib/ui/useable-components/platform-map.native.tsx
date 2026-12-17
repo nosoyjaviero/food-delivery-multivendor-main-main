@@ -1,9 +1,4 @@
-import React, {
-  useEffect,
-  useImperativeHandle,
-  useRef,
-  useState,
-} from "react";
+import React, { useEffect, useImperativeHandle, useRef, useState } from "react";
 import { StyleSheet, Text, View, type ViewProps } from "react-native";
 import {
   Camera,
@@ -23,8 +18,7 @@ import type {
 
 export type { LatLng, MapStyleElement, MapViewRef };
 
-export const MAP_STYLE_LIGHT =
-  "https://tiles.openfreemap.org/styles/liberty";
+export const MAP_STYLE_LIGHT = "https://tiles.openfreemap.org/styles/liberty";
 export const MAP_STYLE_DARK = "https://tiles.openfreemap.org/styles/dark";
 export const PROVIDER_DEFAULT = "maplibre";
 
@@ -133,7 +127,9 @@ const MarkerComponent = ({
       anchor={{ x: 0.5, y: 1 }}
       onSelected={onPress}
     >
-      {React.isValidElement(children) ? children : (
+      {React.isValidElement(children) ? (
+        children
+      ) : (
         <View style={styles.defaultMarker} />
       )}
     </PointAnnotation>
@@ -157,6 +153,7 @@ interface MapViewDirectionsProps {
     distance: number;
     duration: number;
     coordinates: LatLng[];
+    roadNames: string[];
   }) => void;
   onError?: (error: Error) => void;
 }
@@ -246,6 +243,12 @@ const MapViewDirections = ({
             latitude,
             longitude,
           })),
+          roadNames: Array.isArray(payload?.roadNames)
+            ? payload.roadNames.filter(
+                (name: unknown): name is string =>
+                  typeof name === "string" && name.trim().length > 0,
+              )
+            : [],
         });
       })
       .catch((error: unknown) => {
@@ -270,10 +273,7 @@ const MapViewDirections = ({
   if (!coordinates) return null;
 
   return (
-    <ShapeSource
-      id={`${id}-source`}
-      shape={toLineFeature(coordinates)}
-    >
+    <ShapeSource id={`${id}-source`} shape={toLineFeature(coordinates)}>
       <LineLayer
         id={`${id}-line`}
         style={{

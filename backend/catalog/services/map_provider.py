@@ -179,9 +179,9 @@ def reverse_geocode(latitude, longitude, language="en"):
 
     if settings.MAPS_MODE == "mock":
         return {
-            "status": "OK",
+            "status": "ZERO_RESULTS",
             "errorMessage": None,
-            "formattedAddress": f"{latitude:.6f}, {longitude:.6f}",
+            "formattedAddress": None,
             "city": None,
         }
 
@@ -218,9 +218,45 @@ def reverse_geocode(latitude, longitude, language="en"):
         ),
         None,
     )
-    formatted_address = response.get("display_name")
-    if not isinstance(formatted_address, str) or not formatted_address:
-        formatted_address = None
+    road = next(
+        (
+            address.get(key)
+            for key in ("road", "pedestrian", "footway", "residential", "path")
+            if isinstance(address.get(key), str) and address.get(key)
+        ),
+        None,
+    )
+    house_number = address.get("house_number")
+    street = " ".join(
+        part
+        for part in (road, house_number)
+        if isinstance(part, str) and part.strip()
+    )
+    locality = next(
+        (
+            address.get(key)
+            for key in ("neighbourhood", "suburb", "city_district")
+            if isinstance(address.get(key), str) and address.get(key)
+        ),
+        None,
+    )
+    region = next(
+        (
+            address.get(key)
+            for key in ("state", "region")
+            if isinstance(address.get(key), str) and address.get(key)
+        ),
+        None,
+    )
+    parts = []
+    for part in (street, locality, city, region, address.get("country")):
+        if isinstance(part, str) and part.strip() and part.strip() not in parts:
+            parts.append(part.strip())
+    formatted_address = ", ".join(parts)
+    if not formatted_address:
+        formatted_address = response.get("display_name")
+        if not isinstance(formatted_address, str) or not formatted_address:
+            formatted_address = None
     result = {
         "status": "OK" if formatted_address else "ZERO_RESULTS",
         "errorMessage": None,
@@ -251,6 +287,7 @@ def _mock_route(start, end, vehicle_type):
         "distanceMeters": round(route_distance_m),
         "durationSeconds": round(duration_seconds),
         "coordinates": route_coordinates,
+        "roadNames": [],
     }
 
 
@@ -271,7 +308,7 @@ def get_route(start_latitude, start_longitude, end_latitude, end_longitude, vehi
     url = (
         f"https://routing.openstreetmap.de/{profile}/route/v1/driving/"
         f"{coordinate_path}?"
-        + urlencode({"overview": "full", "geometries": "geojson", "steps": "false"})
+        + urlencode({"overview": "full", "geometries": "geojson", "steps": "true"})
     )
     cache_key = _cache_key(
         "route",
@@ -291,6 +328,8 @@ def get_route(start_latitude, start_longitude, end_latitude, end_longitude, vehi
     route = routes[0]
     geometry = route.get("geometry") or {}
     coordinates = geometry.get("coordinates")
+    legs = route.get("legs")
+    raw_steps = legs[0].get("steps", []) if isinstance(legs, list) and legs else []
     try:
         distance_meters = float(route["distance"])
         duration_seconds = float(route["duration"])
@@ -307,12 +346,21 @@ def get_route(start_latitude, start_longitude, end_latitude, end_longitude, vehi
     ):
         raise MapProviderError("The public router returned an invalid route.")
 
+    road_names = []
+    for step in raw_steps if isinstance(raw_steps, list) else []:
+        if not isinstance(step, dict):
+            continue
+        name = step.get("name")
+        if isinstance(name, str) and name.strip() and name.strip() not in road_names:
+            road_names.append(name.strip())
+
     result = {
         "source": "public",
         "vehicleType": vehicle_type,
         "distanceMeters": round(distance_meters),
         "durationSeconds": round(duration_seconds),
         "coordinates": coordinates,
+        "roadNames": road_names,
     }
     cache.set(cache_key, result, timeout=3_600)
     return result

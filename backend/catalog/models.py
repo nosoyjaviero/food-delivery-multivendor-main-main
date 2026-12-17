@@ -122,6 +122,13 @@ class Product(models.Model):
     category = models.ForeignKey(
         Category, related_name="products", on_delete=models.PROTECT
     )
+    business = models.ForeignKey(
+        "BusinessProfile",
+        related_name="products",
+        null=True,
+        blank=True,
+        on_delete=models.CASCADE,
+    )
     title = models.CharField(max_length=160)
     slug = models.SlugField(max_length=180, unique=True)
     description = models.TextField(blank=True)
@@ -209,8 +216,8 @@ class Banner(models.Model):
 class StoreConfiguration(models.Model):
     id = models.PositiveSmallIntegerField(primary_key=True, default=1, editable=False)
     catalog_version = models.CharField(max_length=32, default="1")
-    currency = models.CharField(max_length=8, default="USD")
-    currency_symbol = models.CharField(max_length=8, default="$")
+    currency = models.CharField(max_length=8, default="CRC")
+    currency_symbol = models.CharField(max_length=8, default="₡")
     delivery_rate = models.DecimalField(max_digits=10, decimal_places=2, default=0)
     twilio_enabled = models.BooleanField(default=False)
     publishable_key = models.CharField(max_length=255, blank=True)
@@ -250,6 +257,18 @@ class StoreConfiguration(models.Model):
         return "Single-vendor configuration"
 
 
+class ExchangeRate(models.Model):
+    id = models.PositiveSmallIntegerField(primary_key=True, default=1, editable=False)
+    buy_rate = models.DecimalField(max_digits=10, decimal_places=4)
+    sell_rate = models.DecimalField(max_digits=10, decimal_places=4)
+    effective_date = models.DateField()
+    fetched_at = models.DateTimeField(auto_now=True)
+
+    def save(self, *args, **kwargs):
+        self.pk = 1
+        super().save(*args, **kwargs)
+
+
 class SingleVendorCart(models.Model):
     customer = models.OneToOneField(
         "accounts.DemoAccount",
@@ -270,7 +289,26 @@ class SingleVendorOrder(models.Model):
     order_id = models.CharField(max_length=40, unique=True)
     idempotency_key = models.CharField(max_length=100, blank=True)
     status = models.CharField(max_length=24, default="PENDING")
+    business = models.ForeignKey(
+        "BusinessProfile",
+        related_name="single_vendor_orders",
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+    )
+    assigned_rider = models.ForeignKey(
+        "RiderProfile",
+        related_name="single_vendor_orders",
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+    )
     payment_method = models.CharField(max_length=24, default="COD")
+    payment_status = models.CharField(max_length=16, default="PENDING")
+    currency = models.CharField(max_length=3, default="CRC")
+    exchange_rate_to_usd = models.DecimalField(
+        max_digits=10, decimal_places=4, null=True, blank=True
+    )
     order_amount = models.DecimalField(max_digits=10, decimal_places=2)
     delivery_charges = models.DecimalField(max_digits=10, decimal_places=2)
     tipping = models.DecimalField(max_digits=10, decimal_places=2, default=0)
@@ -289,5 +327,152 @@ class SingleVendorOrder(models.Model):
                 fields=["customer", "idempotency_key"],
                 condition=~models.Q(idempotency_key=""),
                 name="catalog_single_order_idempotency_per_customer",
+            )
+        ]
+
+
+class BusinessProfile(models.Model):
+    class Mode(models.TextChoices):
+        SINGLE = "SINGLE", "Single-vendor"
+        MULTI = "MULTI", "Multi-vendor"
+
+    owner = models.OneToOneField(
+        "accounts.DemoAccount",
+        related_name="business_profile",
+        on_delete=models.CASCADE,
+    )
+    name = models.CharField(max_length=160)
+    mode = models.CharField(max_length=8, choices=Mode.choices)
+    restaurant = models.OneToOneField(
+        Restaurant,
+        related_name="business_profile",
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+    )
+    delivery_zone = models.ForeignKey(
+        DeliveryZone,
+        related_name="businesses",
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+    )
+    delivery_settings = models.JSONField(default=dict, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["name"]
+
+    def __str__(self):
+        return self.name
+
+
+class RiderProfile(models.Model):
+    class VehicleType(models.TextChoices):
+        BICYCLE = "bicycle", "Bicycle"
+        MOTORBIKE = "motorbike", "Motorbike"
+        CAR = "car", "Car"
+
+    account = models.OneToOneField(
+        "accounts.DemoAccount",
+        related_name="rider_profile",
+        on_delete=models.CASCADE,
+    )
+    business = models.ForeignKey(
+        BusinessProfile,
+        related_name="riders",
+        on_delete=models.CASCADE,
+    )
+    zone = models.ForeignKey(
+        DeliveryZone,
+        related_name="riders",
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+    )
+    vehicle_type = models.CharField(max_length=16, choices=VehicleType.choices)
+    is_available = models.BooleanField(default=False)
+    latitude = models.DecimalField(
+        max_digits=9, decimal_places=6, null=True, blank=True
+    )
+    longitude = models.DecimalField(
+        max_digits=10, decimal_places=6, null=True, blank=True
+    )
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["account__name"]
+
+
+class BusinessPushDevice(models.Model):
+    account = models.ForeignKey(
+        "accounts.DemoAccount",
+        related_name="business_push_devices",
+        on_delete=models.CASCADE,
+    )
+    expo_push_token = models.CharField(max_length=255, unique=True)
+    platform = models.CharField(max_length=16, blank=True)
+    is_active = models.BooleanField(default=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+
+class MultiVendorOrder(models.Model):
+    class Status(models.TextChoices):
+        PENDING = "PENDING", "Pending"
+        CONFIRMED = "CONFIRMED", "Confirmed"
+        PREPARING = "PREPARING", "Preparing"
+        READY_FOR_PICKUP = "READY_FOR_PICKUP", "Ready for pickup"
+        OUT_FOR_DELIVERY = "OUT_FOR_DELIVERY", "Out for delivery"
+        DELIVERED = "DELIVERED", "Delivered"
+        CANCELLED = "CANCELLED", "Cancelled"
+
+    customer = models.ForeignKey(
+        "accounts.DemoAccount",
+        related_name="multi_vendor_orders",
+        on_delete=models.CASCADE,
+    )
+    business = models.ForeignKey(
+        BusinessProfile,
+        related_name="multi_vendor_orders",
+        on_delete=models.CASCADE,
+    )
+    assigned_rider = models.ForeignKey(
+        RiderProfile,
+        related_name="multi_vendor_orders",
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+    )
+    order_id = models.CharField(max_length=40, unique=True)
+    idempotency_key = models.CharField(max_length=100, blank=True)
+    status = models.CharField(
+        max_length=24, choices=Status.choices, default=Status.PENDING
+    )
+    payment_method = models.CharField(max_length=24, default="COD")
+    payment_status = models.CharField(max_length=16, default="PENDING")
+    currency = models.CharField(max_length=3, default="CRC")
+    exchange_rate_to_usd = models.DecimalField(
+        max_digits=10, decimal_places=4, null=True, blank=True
+    )
+    order_amount = models.DecimalField(max_digits=10, decimal_places=2)
+    delivery_charges = models.DecimalField(max_digits=10, decimal_places=2)
+    tipping = models.DecimalField(max_digits=10, decimal_places=2, default=0)
+    taxation_amount = models.DecimalField(max_digits=10, decimal_places=2, default=0)
+    is_picked_up = models.BooleanField(default=False)
+    order_date = models.DateTimeField()
+    address = models.JSONField(default=dict, blank=True)
+    items = models.JSONField(default=list, blank=True)
+    instructions = models.TextField(blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["customer", "idempotency_key"],
+                condition=~models.Q(idempotency_key=""),
+                name="catalog_multi_order_idempotency_per_customer",
             )
         ]

@@ -132,6 +132,14 @@ if errorlevel 1 (
     exit /b 1
 )
 
+python manage.py convert_prices_to_crc
+if errorlevel 1 (
+    echo No se pudieron convertir los precios vigentes a colones.
+    echo Comprueba la conexion a Internet y vuelve a iniciar el backend.
+    pause
+    exit /b 1
+)
+
 if defined ENATEGA_PREVIOUS_DJANGO_DEBUG (
     set "DJANGO_DEBUG=%ENATEGA_PREVIOUS_DJANGO_DEBUG%"
 ) else (

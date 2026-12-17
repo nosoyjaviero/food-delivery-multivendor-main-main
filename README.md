@@ -146,6 +146,26 @@ An Expo account/project ID is not required for local Gradle builds. For EAS clou
 
 The local APK is signed for testing and is not a Google Play release signature. A phone using the local backend must use the computer's LAN IP in its API URL; `127.0.0.1` on the phone refers to the phone itself.
 
+## Costa Rican currency support
+
+The Django backend stores converted catalog prices, new orders, and business
+delivery settings in colones (CRC). It exposes `GET /api/exchange-rate`, which
+reads the official Ministry of Finance exchange-rate API and uses the sell rate
+to display an optional USD equivalent. Business order records remain in CRC;
+existing historical orders retain their original currency and amounts. The
+business portal web and mobile screen currently provide the CRC/USD display
+selector. The regular customer apps, rider apps, and admin dashboards have not
+yet been updated with that display selector.
+
+## Mapas y oportunidades para la Zona Sur
+
+El backend usa geocodificación y rutas públicas de OpenStreetMap en modo
+`MAPS_MODE=public`; las direcciones escritas y el pin confirmado por el cliente
+siguen siendo la referencia en zonas rurales. Consulta los límites y la
+configuración en [la guía del backend](./backend/README.md#mapas-y-direcciones).
+La evaluación cualitativa de tipos de negocios para un piloto multivendedor
+está en [Oportunidades multivendedor en la Zona Sur](./NEGOCIOS_MULTIVENDEDOR_ZONA_SUR.md).
+
 ## :information_source: Prerequisites: <a id="heading-4"></a>
 
 App Ids for Mobile App in app.json
@@ -264,6 +284,7 @@ This section provides detailed instructions for setting up and running each comp
 | API | `cd ../enatega-multivendor-api && npm install && npm run start:dev` | `cd ../enatega-multivendor-api && npm install && npm start` |
 | Admin | `cd enatega-multivendor-admin && nvm use && npm install && cp .env.example .env.local && npm run dev` | `cd enatega-multivendor-admin && nvm use && npm install && cp .env.example .env.local && npm run build && npm run start` |
 | Web | `cd enatega-multivendor-web && nvm use && npm install && cp .env.example .env.local && npm run dev` | `cd enatega-multivendor-web && nvm use && npm install && cp .env.example .env.local && npm run build && npm run start` |
+| Business Portal | `cd enatega-business-portal && npm ci && cp .env.example .env.local && npm run dev` | `cd enatega-business-portal && npm ci && cp .env.example .env.local && npm run build && npm run start` |
 | Customer App | `cd enatega-multivendor-app && nvm use && npm install && npm run ios` or `npm run android` | `cd enatega-multivendor-app && nvm use && npm install && npm run build:production` |
 | Store App | `cd enatega-multivendor-store && nvm use && npm install && npm run ios` or `npm run android` | `cd enatega-multivendor-store && nvm use && npm install && eas build --profile production -p all` |
 | Rider App | `cd enatega-multivendor-rider && nvm use && npm install && npm run ios` or `npm run android` | `cd enatega-multivendor-rider && nvm use && npm install && eas build --profile production -p all` |
@@ -271,7 +292,7 @@ This section provides detailed instructions for setting up and running each comp
 ### Recommended local full-stack order
 
 1. Start the API from `../enatega-multivendor-api`
-2. Start `enatega-multivendor-admin` or `enatega-multivendor-web`
+2. Start `enatega-multivendor-admin`, `enatega-multivendor-web`, or the standalone `enatega-business-portal`
 3. Start the mobile app you need from `enatega-multivendor-app`, `enatega-multivendor-store`, or `enatega-multivendor-rider`
 
 ### Run the mobile apps in a browser

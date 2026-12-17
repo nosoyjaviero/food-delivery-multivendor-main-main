@@ -105,7 +105,10 @@ export default function SingleVendorOrderTracking({
       etaLongitudeValue !== null &&
       etaLongitudeValue !== undefined &&
       Number.isFinite(etaLatitude) &&
-      Number.isFinite(etaLongitude)
+      Number.isFinite(etaLongitude) &&
+      Math.abs(etaLatitude) <= 90 &&
+      Math.abs(etaLongitude) <= 180 &&
+      !(etaLatitude === 0 && etaLongitude === 0)
     ) {
       return { lat: etaLatitude, lng: etaLongitude };
     }
@@ -127,7 +130,10 @@ export default function SingleVendorOrderTracking({
       etaLongitudeValue !== null &&
       etaLongitudeValue !== undefined &&
       Number.isFinite(etaLatitude) &&
-      Number.isFinite(etaLongitude)
+      Number.isFinite(etaLongitude) &&
+      Math.abs(etaLatitude) <= 90 &&
+      Math.abs(etaLongitude) <= 180 &&
+      !(etaLatitude === 0 && etaLongitude === 0)
       ? { lat: etaLatitude, lng: etaLongitude }
       : null;
   }, [eta?.origin, order?.restaurant?.location]);
@@ -195,6 +201,7 @@ export default function SingleVendorOrderTracking({
           {destination ? (
             <GoogleMapTrackingComponent
               destination={destination}
+              destinationLabel={order.deliveryAddress?.deliveryAddress}
               origin={storeLocation}
               eta={trackingEnabled ? eta : null}
               riderLocation={riderLocation}

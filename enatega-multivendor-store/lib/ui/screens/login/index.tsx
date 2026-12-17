@@ -28,6 +28,7 @@ import { useTranslation } from "react-i18next";
 import { CustomContinueButton } from "../../useable-components";
 import { useStoreMode } from "@/lib/context/global/store-mode.context";
 import { STORE_SERVER_MODES, StoreServerMode } from "@/lib/mode/store-mode";
+import { useRouter } from "expo-router";
 
 const multiVendorDemoCredentials: ILoginInitialValues = {
   username:
@@ -54,6 +55,7 @@ const LoginScreen = () => {
   // Hooks
   const { appTheme } = useApptheme();
   const { t } = useTranslation();
+  const router = useRouter();
   const { isLogging, onLogin } = useLogin();
   const { isModeToggleEnabled, isSwitchingMode, mode, selectMode } =
     useStoreMode();
@@ -278,6 +280,18 @@ const LoginScreen = () => {
                       isLoading={isLogging}
                       onPress={() => handleSubmit()}
                     />
+                    <TouchableOpacity
+                      accessibilityRole="button"
+                      onPress={() => router.push("/(un-protected)/business-portal")}
+                      className="mt-4 py-3"
+                    >
+                      <Text
+                        className="text-center font-semibold"
+                        style={{ color: appTheme.primary }}
+                      >
+                        Abrir portal de negocios
+                      </Text>
+                    </TouchableOpacity>
                     {/* <TouchableOpacity
                     className="h-12 rounded-3xl py-3 mt-10 w-full"
                     style={{ backgroundColor: appTheme.primary }}

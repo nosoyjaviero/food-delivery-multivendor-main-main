@@ -97,7 +97,13 @@ export default function OrderTrackingScreen({
       mergedOrderDetails?.deliveryAddress?.location?.coordinates;
     const lat = Number(coordinates?.[1]);
     const lng = Number(coordinates?.[0]);
-    return Number.isFinite(lat) && Number.isFinite(lng) ? { lat, lng } : null;
+    return Number.isFinite(lat) &&
+      Number.isFinite(lng) &&
+      Math.abs(lat) <= 90 &&
+      Math.abs(lng) <= 180 &&
+      !(lat === 0 && lng === 0)
+      ? { lat, lng }
+      : null;
   }, [mergedOrderDetails?.deliveryAddress?.location?.coordinates]);
   const showLiveMap =
     isLiveDeliveryTrackingStatus(mergedOrderDetails?.orderStatus) &&
@@ -231,6 +237,9 @@ export default function OrderTrackingScreen({
           {showLiveMap && destination && (
             <GoogleMapTrackingComponent
               destination={destination}
+              destinationLabel={
+                mergedOrderDetails?.deliveryAddress?.deliveryAddress
+              }
               eta={mergedOrderDetails?.eta}
               riderLocation={trackingData?.riderLocation}
             />

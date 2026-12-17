@@ -14,7 +14,7 @@ STATIC_URL = "/static/"
 STATIC_ROOT = BASE_DIR / "staticfiles"
 
 DEBUG = os.getenv("DJANGO_DEBUG", "true").lower() == "true"
-MAPS_MODE = os.getenv("MAPS_MODE", "mock").strip().lower()
+MAPS_MODE = os.getenv("MAPS_MODE", "public").strip().lower()
 if MAPS_MODE not in {"mock", "public"}:
     raise ImproperlyConfigured("MAPS_MODE must be either 'mock' or 'public'.")
 SECRET_KEY = os.getenv("DJANGO_SECRET_KEY")

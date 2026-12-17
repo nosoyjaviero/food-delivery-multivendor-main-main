@@ -5,6 +5,7 @@ from catalog.models import (
     Category,
     Cuisine,
     DeliveryZone,
+    BusinessProfile,
     Product,
     ProductVariation,
     Restaurant,
@@ -88,6 +89,15 @@ class Command(BaseCommand):
 
         restaurants = (
             (
+                "falafel-tmeer",
+                "Falafel Tmeer",
+                Restaurant.ShopType.RESTAURANT,
+                "Burgers",
+                "burgers",
+                4.7,
+                82,
+            ),
+            (
                 "enatega-grill",
                 "Enatega Grill",
                 Restaurant.ShopType.RESTAURANT,
@@ -147,6 +157,9 @@ class Command(BaseCommand):
                 },
             )
             restaurant.cuisines.add(cuisines[cuisine_slug])
+            business = BusinessProfile.objects.filter(
+                restaurant=restaurant
+            ).first()
 
             category, _ = Category.objects.get_or_create(
                 restaurant=restaurant,
@@ -161,6 +174,7 @@ class Command(BaseCommand):
             product, _ = Product.objects.get_or_create(
                 slug=f"{slug}-special",
                 defaults={
+                    "business": business,
                     "category": category,
                     "title": f"{name} special",
                     "description": f"A local favorite from {name}.",
@@ -168,6 +182,9 @@ class Command(BaseCommand):
                     "sort_order": 1,
                 },
             )
+            if business and product.business_id is None:
+                product.business = business
+                product.save(update_fields=["business"])
             ProductVariation.objects.get_or_create(
                 product=product,
                 title="Regular",

@@ -23,7 +23,8 @@ $modules = @(
   'enatega-multivendor-store',
   'enatega-multivendor-web',
   'enatega-multivendor-admin',
-  'enatega-singlevendor-admin'
+  'enatega-singlevendor-admin',
+  'enatega-business-portal'
 )
 $script:activeTunnels = [System.Collections.Generic.List[object]]::new()
 
@@ -397,7 +398,7 @@ function Wait-ForPort {
 function Install-ModuleDependencies {
   param([Parameter(Mandatory = $true)][string]$Directory)
 
-  $runtime = if ($Directory -in @('enatega-multivendor-web', 'enatega-multivendor-admin', 'enatega-singlevendor-admin')) {
+  $runtime = if ($Directory -in @('enatega-multivendor-web', 'enatega-multivendor-admin', 'enatega-singlevendor-admin', 'enatega-business-portal')) {
     'next.cmd'
   } else {
     'expo.cmd'
@@ -431,6 +432,9 @@ function Set-FrontendEnvironment {
   $env:NEXT_PUBLIC_SINGLE_VENDOR_SERVER_URL = $baseUrl
   $env:NEXT_PUBLIC_SINGLE_VENDOR_WS_SERVER_URL = $ApiUrl.Replace('https://', 'wss://') + '/'
   $env:NEXT_PUBLIC_SINGLE_VENDOR_REST_URL = $baseUrl
+  if ($Module -eq 'enatega-business-portal') {
+    $env:NEXT_PUBLIC_API_URL = $baseUrl
+  }
   $env:NEXT_PUBLIC_VENDOR_MODE = if ($VendorMode -eq 'TOGGLE') { '' } else { $VendorMode }
   if ($VendorMode -eq 'SINGLE') {
     $env:NEXT_PUBLIC_SINGLE_VENDOR_ENABLED = 'true'
@@ -465,7 +469,7 @@ function Start-Frontend {
     [bool]$WebMode
   )
 
-  $isNext = $Directory -in @('enatega-multivendor-web', 'enatega-multivendor-admin', 'enatega-singlevendor-admin')
+  $isNext = $Directory -in @('enatega-multivendor-web', 'enatega-multivendor-admin', 'enatega-singlevendor-admin', 'enatega-business-portal')
   if ($isNext) {
     $command = "npm run dev -- --port $FrontendPort"
   } elseif ($WebMode) {

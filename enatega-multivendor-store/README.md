@@ -65,8 +65,30 @@ eas build --profile production -p android
 
 ## Endpoint setup
 
-This app currently uses the committed values in `environment.ts`.
-Those defaults were left unchanged here to avoid switching local setup between hosted and local backends without confirmation.
+The business portal screen uses these Expo public environment variables, loaded
+from an `.env` file in this app directory:
+
+- `EXPO_PUBLIC_BUSINESS_API_URL`: Django backend origin, without a trailing slash.
+- `EXPO_PUBLIC_BUSINESS_PORTAL_URL`: optional web portal URL; Google sign-in is
+  available in the web portal.
+
+Start from `.env.example` and copy it to `.env`. For a physical phone, replace
+the sample LAN address with the computer's actual LAN IP, keep both devices on
+the same network, and allow inbound connections to the backend port in Windows
+Firewall. Do not use `localhost` or `127.0.0.1` from a physical phone: those
+addresses refer to the phone itself. Android emulators default to
+`http://10.0.2.2:8000`; iOS simulators default to `http://127.0.0.1:8000`.
+
+The backend and portal must be running and reachable at those URLs. For internet
+testing, use HTTPS URLs that are publicly reachable and configure Django CORS
+for the exact portal origin. Never expose a development backend with debug mode
+or permissive CORS.
+
+The business app displays CRC or USD using the current Hacienda sell rate. The
+stored business order remains in CRC; historical orders keep their stored
+currency and captured exchange rate. Push notifications require a physical
+device, notification permission, and the Expo project ID configured in
+`app.json`.
 
 ## Notes
 

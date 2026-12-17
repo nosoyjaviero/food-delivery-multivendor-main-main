@@ -83,17 +83,16 @@ const MAP_EDGE_PADDING = { top: 72, right: 48, bottom: 112, left: 48 };
 
 // Helper function to check if coordinates are valid
 // Added to prevent array bounds crashes when using invalid coordinates
-const isValidCoordinate = (
-  coord?: Partial<LatLng>,
-): coord is LatLng => {
+const isValidCoordinate = (coord?: Partial<LatLng> | null): coord is LatLng => {
   if (!coord) return false;
   return (
     coord.latitude !== undefined &&
     coord.longitude !== undefined &&
-    !isNaN(coord.latitude) &&
-    !isNaN(coord.longitude) &&
+    Number.isFinite(coord.latitude) &&
+    Number.isFinite(coord.longitude) &&
     Math.abs(coord.latitude) <= 90 &&
-    Math.abs(coord.longitude) <= 180
+    Math.abs(coord.longitude) <= 180 &&
+    !(coord.latitude === 0 && coord.longitude === 0)
   );
 };
 
@@ -135,6 +134,7 @@ export default function OrderDetailScreen() {
   const [orderId, setOrderId] = useState("");
   const [retryCount, setRetryCount] = useState(0);
   const [routeError, setRouteError] = useState(false);
+  const [routeRoadNames, setRouteRoadNames] = useState<string[]>([]);
   const retryCountRef = useRef(0);
 
   const activeRouteCoordinates = useMemo<LatLng[]>(() => {
@@ -165,10 +165,10 @@ export default function OrderDetailScreen() {
 
   // Ref
   const latitude = useRef(
-    new Animated.Value(locationPin.location.latitude),
+    new Animated.Value(locationPin.location?.latitude ?? 0),
   ).current;
   const longitude = useRef(
-    new Animated.Value(locationPin.location.longitude),
+    new Animated.Value(locationPin.location?.longitude ?? 0),
   ).current;
   // Last coordinates the marker was moved to, so we only animate on real changes
   const lastMarkerLocation = useRef<LatLng | null>(null);
@@ -242,8 +242,10 @@ export default function OrderDetailScreen() {
       distance?: number;
       duration?: number;
       coordinates?: LatLng[];
+      roadNames?: string[];
     }) => {
       setRouteError(false);
+      setRouteRoadNames(result.roadNames ?? []);
       if (result?.distance) {
         setDistance(result.distance);
         setDuration(result.duration ?? null);
@@ -268,6 +270,7 @@ export default function OrderDetailScreen() {
     (label: string) => (error: unknown) => {
       console.warn(`${label} route error:`, error);
       setRouteError(true);
+      setRouteRoadNames([]);
 
       if (String(error).includes("NOT_FOUND")) {
         scheduleRouteRetry();
@@ -394,10 +397,19 @@ export default function OrderDetailScreen() {
   const hasValidDeliveryLocation = isValidCoordinate(
     deliveryAddressPin?.location,
   );
-  const canRenderMap =
-    hasValidRiderLocation ||
-    hasValidRestaurantLocation ||
-    hasValidDeliveryLocation;
+  const deliveryLocation = isValidCoordinate(deliveryAddressPin?.location)
+    ? deliveryAddressPin.location
+    : null;
+  const restaurantLocation = isValidCoordinate(restaurantAddressPin?.location)
+    ? restaurantAddressPin.location
+    : null;
+  const initialMapLocation = hasValidRiderLocation
+    ? locationPin.location
+    : hasValidRestaurantLocation
+      ? restaurantAddressPin.location
+      : hasValidDeliveryLocation
+        ? deliveryAddressPin.location
+        : null;
 
   return (
     <>
@@ -447,173 +459,181 @@ export default function OrderDetailScreen() {
               />
             </TouchableOpacity>
           </View>
-          {canRenderMap ? (
+          {initialMapLocation ? (
             <View style={{ flex: 1 }}>
-            <MapView
-              ref={mapRef}
-              style={{
-                width: "100%",
-                height: "100%",
-                backgroundColor: appTheme.themeBackground,
-              }}
-              mapStyleUrl={
-                currentTheme === "dark" ? MAP_STYLE_DARK : MAP_STYLE_LIGHT
-              }
-              showsUserLocation
-              showsCompass
-              zoomEnabled
-              rotateEnabled={false}
-              mapPadding={{ top: 64, right: 16, bottom: 96, left: 16 }}
-              onMapReady={() =>
-                fitMapToCoordinates(activeRouteCoordinates, false)
-              }
-              initialRegion={{
-                latitude:
-                  (hasValidRiderLocation && locationPin?.location?.latitude) ||
-                  (hasValidRestaurantLocation &&
-                    restaurantAddressPin?.location?.latitude) ||
-                  deliveryAddressPin?.location?.latitude ||
-                  0.0,
-                longitude:
-                  (hasValidRiderLocation && locationPin?.location?.longitude) ||
-                  (hasValidRestaurantLocation &&
-                    restaurantAddressPin?.location?.longitude) ||
-                  deliveryAddressPin?.location?.longitude ||
-                  0.0,
-                latitudeDelta: 0.0922,
-                longitudeDelta: 0.0421,
-              }}
-            >
-              {deliveryAddressPin?.location && (
-                <Marker
-                  coordinate={deliveryAddressPin.location}
-                  title={t("Delivery Address")}
-                  onPress={() => {
-                    linkToMapsApp(
-                      deliveryAddressPin.location,
-                      deliveryAddressPin.label,
-                    );
-                  }}
-                >
-                  <Image
-                    source={require("@/lib/assets/home_icon.png")}
-                    style={{ height: 35, width: 32 }}
-                  />
-                </Marker>
-              )}
-              {restaurantAddressPin?.location && (
-                <Marker
-                  coordinate={restaurantAddressPin.location}
-                  title={t("Restaurant")}
-                  onPress={() => {
-                    linkToMapsApp(
-                      restaurantAddressPin.location,
-                      restaurantAddressPin.label,
-                    );
-                  }}
-                >
-                  <Image
-                    source={require("@/lib/assets/rest_icon.png")}
-                    style={{ height: 35, width: 32 }}
-                  />
-                </Marker>
-              )}
-              {/* Added multiple validation checks for rider marker to prevent array index errors */}
-              {locationPin?.location &&
-                isValidCoordinate(locationPin.location) && (
-                  <Marker.Animated
-                    coordinate={{ latitude, longitude }}
-                    title="Rider"
-                    description={t("This is rider's location")}
+              <MapView
+                ref={mapRef}
+                style={{
+                  width: "100%",
+                  height: "100%",
+                  backgroundColor: appTheme.themeBackground,
+                }}
+                mapStyleUrl={
+                  currentTheme === "dark" ? MAP_STYLE_DARK : MAP_STYLE_LIGHT
+                }
+                showsUserLocation
+                showsCompass
+                zoomEnabled
+                rotateEnabled={false}
+                mapPadding={{ top: 64, right: 16, bottom: 96, left: 16 }}
+                onMapReady={() =>
+                  fitMapToCoordinates(activeRouteCoordinates, false)
+                }
+                initialRegion={{
+                  latitude: initialMapLocation.latitude,
+                  longitude: initialMapLocation.longitude,
+                  latitudeDelta: 0.0922,
+                  longitudeDelta: 0.0421,
+                }}
+              >
+                {deliveryLocation && (
+                  <Marker
+                    coordinate={deliveryLocation}
+                    title={deliveryAddressPin.label}
                     onPress={() => {
-                      if (
-                        locationPin?.location &&
-                        isValidCoordinate(locationPin.location)
-                      ) {
-                        linkToMapsApp(locationPin.location, locationPin.label);
-                      }
+                      linkToMapsApp(deliveryLocation, deliveryAddressPin.label);
                     }}
                   >
                     <Image
-                      source={require("@/lib/assets/rider_icon.png")}
+                      source={require("@/lib/assets/home_icon.png")}
                       style={{ height: 35, width: 32 }}
                     />
-                  </Marker.Animated>
+                  </Marker>
                 )}
+                {restaurantLocation && (
+                  <Marker
+                    coordinate={restaurantLocation}
+                    title={t("Restaurant")}
+                    onPress={() => {
+                      linkToMapsApp(
+                        restaurantLocation,
+                        restaurantAddressPin.label,
+                      );
+                    }}
+                  >
+                    <Image
+                      source={require("@/lib/assets/rest_icon.png")}
+                      style={{ height: 35, width: 32 }}
+                    />
+                  </Marker>
+                )}
+                {/* Added multiple validation checks for rider marker to prevent array index errors */}
+                {locationPin?.location &&
+                  isValidCoordinate(locationPin.location) && (
+                    <Marker.Animated
+                      coordinate={{ latitude, longitude }}
+                      title="Rider"
+                      description={t("This is rider's location")}
+                      onPress={() => {
+                        if (
+                          locationPin?.location &&
+                          isValidCoordinate(locationPin.location)
+                        ) {
+                          linkToMapsApp(locationPin.location, locationPin.label);
+                        }
+                      }}
+                    >
+                      <Image
+                        source={require("@/lib/assets/rider_icon.png")}
+                        style={{ height: 35, width: 32 }}
+                      />
+                    </Marker.Animated>
+                  )}
 
-              {/* Added validation for rider to restaurant directions */}
-              {(order?.orderStatus === "ACCEPTED" ||
-                order?.orderStatus === "ASSIGNED") &&
-                isValidCoordinate(locationPin?.location) &&
-                isValidCoordinate(restaurantAddressPin?.location) && (
-                  <MapViewDirections
-                    key={`store-route-${retryCount}`}
-                    origin={locationPin?.location}
-                    destination={restaurantAddressPin?.location}
-                    strokeWidth={5}
-                    strokeColor={appTheme.mapRoute}
-                    onReady={handleRouteReady}
-                    onError={handleStoreRouteError}
-                  />
-                )}
+                {/* Added validation for rider to restaurant directions */}
+                {(order?.orderStatus === "ACCEPTED" ||
+                  order?.orderStatus === "ASSIGNED") &&
+                  isValidCoordinate(locationPin?.location) &&
+                  isValidCoordinate(restaurantAddressPin?.location) && (
+                    <MapViewDirections
+                      key={`store-route-${retryCount}`}
+                      origin={locationPin?.location}
+                      destination={restaurantAddressPin?.location}
+                      strokeWidth={5}
+                      strokeColor={appTheme.mapRoute}
+                      onReady={handleRouteReady}
+                      onError={handleStoreRouteError}
+                    />
+                  )}
 
-              {/* Added validation for rider to customer directions */}
-              {order?.orderStatus === "PICKED" &&
-                isValidCoordinate(locationPin?.location) &&
-                isValidCoordinate(deliveryAddressPin?.location) && (
-                  <MapViewDirections
-                    key={`delivery-route-${retryCount}`}
-                    origin={locationPin?.location}
-                    destination={deliveryAddressPin?.location}
-                    strokeWidth={5}
-                    strokeColor={appTheme.mapRoute}
-                    onReady={handleRouteReady}
-                    onError={handleDeliveryRouteError}
-                  />
-                )}
+                {/* Added validation for rider to customer directions */}
+                {order?.orderStatus === "PICKED" &&
+                  isValidCoordinate(locationPin?.location) &&
+                  isValidCoordinate(deliveryAddressPin?.location) && (
+                    <MapViewDirections
+                      key={`delivery-route-${retryCount}`}
+                      origin={locationPin?.location}
+                      destination={deliveryAddressPin?.location}
+                      strokeWidth={5}
+                      strokeColor={appTheme.mapRoute}
+                      onReady={handleRouteReady}
+                      onError={handleDeliveryRouteError}
+                    />
+                  )}
 
-              {/* Added validation for restaurant to customer directions */}
-              {order?.orderStatus !== "ACCEPTED" &&
-                order?.orderStatus !== "PICKED" &&
-                order?.orderStatus !== "ASSIGNED" &&
-                isValidCoordinate(restaurantAddressPin?.location) &&
-                isValidCoordinate(deliveryAddressPin?.location) && (
-                  <MapViewDirections
-                    key={`default-route-${retryCount}`}
-                    origin={restaurantAddressPin?.location}
-                    destination={deliveryAddressPin?.location}
-                    strokeWidth={5}
-                    strokeColor={appTheme.mapRoute}
-                    onReady={handleRouteReady}
-                    onError={handleDefaultRouteError}
-                  />
-                )}
-              {/* <Button title="Open in Maps" onPress={openMaps} /> */}
-            </MapView>
-            {routeError && (
-              <View
-                pointerEvents="none"
-                style={{
-                  position: "absolute",
-                  bottom: 8,
-                  left: 12,
-                  right: 12,
-                  borderRadius: 8,
-                  padding: 8,
-                  backgroundColor: "rgba(255,255,255,0.92)",
-                }}
-              >
-                <Text
+                {/* Added validation for restaurant to customer directions */}
+                {order?.orderStatus !== "ACCEPTED" &&
+                  order?.orderStatus !== "PICKED" &&
+                  order?.orderStatus !== "ASSIGNED" &&
+                  isValidCoordinate(restaurantAddressPin?.location) &&
+                  isValidCoordinate(deliveryAddressPin?.location) && (
+                    <MapViewDirections
+                      key={`default-route-${retryCount}`}
+                      origin={restaurantAddressPin?.location}
+                      destination={deliveryAddressPin?.location}
+                      strokeWidth={5}
+                      strokeColor={appTheme.mapRoute}
+                      onReady={handleRouteReady}
+                      onError={handleDefaultRouteError}
+                    />
+                  )}
+                {/* <Button title="Open in Maps" onPress={openMaps} /> */}
+              </MapView>
+              {routeRoadNames.length > 0 && (
+                <View
+                  pointerEvents="none"
                   style={{
-                    color: "#8f2d13",
-                    fontSize: 12,
-                    textAlign: "center",
+                    position: "absolute",
+                    top: 8,
+                    left: 12,
+                    right: 60,
+                    borderRadius: 8,
+                    padding: 8,
+                    backgroundColor: "rgba(255,255,255,0.94)",
                   }}
                 >
-                  {t("Route unavailable. Check the backend connection.")}
-                </Text>
-              </View>
-            )}
+                  <Text
+                    numberOfLines={2}
+                    style={{ color: "#18213d", fontSize: 12 }}
+                  >
+                    Vías: {routeRoadNames.slice(0, 4).join(" · ")}
+                  </Text>
+                </View>
+              )}
+              {routeError && (
+                <View
+                  pointerEvents="none"
+                  style={{
+                    position: "absolute",
+                    bottom: 8,
+                    left: 12,
+                    right: 12,
+                    borderRadius: 8,
+                    padding: 8,
+                    backgroundColor: "rgba(255,255,255,0.92)",
+                  }}
+                >
+                  <Text
+                    style={{
+                      color: "#8f2d13",
+                      fontSize: 12,
+                      textAlign: "center",
+                    }}
+                  >
+                    {t("Route unavailable. Check the backend connection.")}
+                  </Text>
+                </View>
+              )}
             </View>
           ) : (
             <View className="flex-1 justify-center items-center gap-y-3">
@@ -669,10 +689,10 @@ export default function OrderDetailScreen() {
               <View className="flex-1 flex-row justify-start items-center gap-x-4 mb-4">
                 <Image
                   source={
-                      order?.restaurant?.image
-                        ? { uri: order?.restaurant?.image }
-                        : require("../../../../../../assets/images/placeholder.jpg")
-                    }
+                    order?.restaurant?.image
+                      ? { uri: order?.restaurant?.image }
+                      : require("../../../../../../assets/images/placeholder.jpg")
+                  }
                   style={{ width: 32, height: 30, borderRadius: 8 }}
                 />
 
@@ -817,28 +837,28 @@ export default function OrderDetailScreen() {
 
               {/* Pick up Button */}
               {tab === "processing" && canPickupOrderForMode(order, mode) && (
-                  <TouchableOpacity
-                    className="h-14 rounded-3xl py-3 w-full mt-4 mb-10"
-                    style={{ backgroundColor: appTheme.primary }}
-                    disabled={loadingOrderStatus}
-                    onPress={() =>
-                      mutateOrderStatus({
-                        variables: { id: order?._id, status: "PICKED" },
-                      })
-                    }
-                  >
-                    {loadingOrderStatus ? (
-                      <SpinnerComponent color="white" />
-                    ) : (
-                      <Text
-                        className="text-center  text-lg font-medium"
-                        style={{ color: appTheme.black }}
-                      >
-                        {t("Pick up")}
-                      </Text>
-                    )}
-                  </TouchableOpacity>
-                )}
+                <TouchableOpacity
+                  className="h-14 rounded-3xl py-3 w-full mt-4 mb-10"
+                  style={{ backgroundColor: appTheme.primary }}
+                  disabled={loadingOrderStatus}
+                  onPress={() =>
+                    mutateOrderStatus({
+                      variables: { id: order?._id, status: "PICKED" },
+                    })
+                  }
+                >
+                  {loadingOrderStatus ? (
+                    <SpinnerComponent color="white" />
+                  ) : (
+                    <Text
+                      className="text-center  text-lg font-medium"
+                      style={{ color: appTheme.black }}
+                    >
+                      {t("Pick up")}
+                    </Text>
+                  )}
+                </TouchableOpacity>
+              )}
 
               {tab == "processing" && canDeliverOrderForMode(order, mode) && (
                 <TouchableOpacity
@@ -888,35 +908,35 @@ export default function OrderDetailScreen() {
 
               {tab === "new_orders" && isNewOrderForMode(order, mode) && (
                   <View style={{ paddingBottom: Platform.OS === 'ios' ? insets.bottom : insets.bottom + 10 }}>
-                    <TouchableOpacity
-                      className="w-[55%] mx-auto h-14 rounded-3xl py-3 items-center justify-center"
-                      style={{ backgroundColor: appTheme.primary }}
-                      disabled={loadingAssignOrder}
-                      onPress={() =>
-                        mutateAssignOrder({
-                          variables: { id: order?._id },
-                          refetchQueries: [
-                            {
-                              query: riderOrdersQuery,
-                              variables: { userId: userId },
-                            },
-                          ],
-                        })
-                      }
-                    >
-                      {loadingAssignOrder ? (
-                        <SpinnerComponent color="white" />
-                      ) : (
-                        <Text
-                          className="text-center text-lg font-medium"
-                          style={{ color: appTheme.black }}
-                        >
-                          {t("Assign me")}
-                        </Text>
-                      )}
-                    </TouchableOpacity>
-                  </View>
-                )}
+                  <TouchableOpacity
+                    className="w-[55%] mx-auto h-14 rounded-3xl py-3 items-center justify-center"
+                    style={{ backgroundColor: appTheme.primary }}
+                    disabled={loadingAssignOrder}
+                    onPress={() =>
+                      mutateAssignOrder({
+                        variables: { id: order?._id },
+                        refetchQueries: [
+                          {
+                            query: riderOrdersQuery,
+                            variables: { userId: userId },
+                          },
+                        ],
+                      })
+                    }
+                  >
+                    {loadingAssignOrder ? (
+                      <SpinnerComponent color="white" />
+                    ) : (
+                      <Text
+                        className="text-center text-lg font-medium"
+                        style={{ color: appTheme.black }}
+                      >
+                        {t("Assign me")}
+                      </Text>
+                    )}
+                  </TouchableOpacity>
+                </View>
+              )}
             </BottomSheetScrollView>
           </BottomSheetView>
         </BottomSheet>

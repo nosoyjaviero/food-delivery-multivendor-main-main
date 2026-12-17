@@ -1,5 +1,5 @@
 from datetime import timedelta
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 import re
 from uuid import UUID, uuid4
 
@@ -13,15 +13,23 @@ from django.core import signing
 from django.core.exceptions import ValidationError
 from django.core.validators import validate_email
 from django.db import IntegrityError, transaction
+from django.db.models import Q
 from django.utils.dateparse import parse_datetime
 from django.utils import timezone
 from graphql import GraphQLError
 
 from catalog.models import (
+    BusinessProfile,
+    ExchangeRate,
+    MultiVendorOrder,
+    Product,
+    ProductDeal,
+    ProductVariation,
     Restaurant,
     SingleVendorOrder,
     StoreConfiguration,
 )
+from catalog.services.business_notifications import queue_business_event
 from catalog.schema import (
     CatalogQuery,
     OrderStubType,
@@ -389,6 +397,19 @@ class AddressInput(graphene.InputObjectType):
     details = graphene.String()
     longitude = graphene.String(required=True)
     latitude = graphene.String(required=True)
+
+
+class OrderAddonInput(graphene.InputObjectType):
+    id = graphene.ID(required=True, name="_id")
+    options = graphene.List(graphene.ID, required=True)
+
+
+class OrderInput(graphene.InputObjectType):
+    food = graphene.ID(required=True)
+    quantity = graphene.Int(required=True)
+    variation = graphene.ID(required=True)
+    addons = graphene.List(OrderAddonInput)
+    special_instructions = graphene.String(name="specialInstructions")
 
 
 def _customer_for_address_mutation(info):
@@ -813,10 +834,18 @@ class PlaceSingleVendorOrder(graphene.Mutation):
         ]
         order = SingleVendorOrder.objects.create(
             customer=account,
+            business=BusinessProfile.objects.filter(
+                mode=BusinessProfile.Mode.SINGLE
+            ).first(),
             order_id=f"SV-{uuid4().hex[:12].upper()}",
             idempotency_key=idempotency_key or "",
             status="PENDING",
             payment_method="COD",
+            payment_status="PENDING",
+            currency="CRC",
+            exchange_rate_to_usd=ExchangeRate.objects.filter(pk=1)
+            .values_list("sell_rate", flat=True)
+            .first(),
             order_amount=order_amount,
             delivery_charges=delivery_charges,
             tipping=tip_amount,
@@ -832,11 +861,379 @@ class PlaceSingleVendorOrder(graphene.Mutation):
             items=items,
             instructions=(instructions or special_instructions or "").strip(),
         )
+        queue_business_event(
+            order.business,
+            "new_order",
+            "Nuevo pedido",
+            f"Pedido {order.order_id} recibido.",
+            {"orderId": order.order_id, "screen": "orders"},
+        )
         cart = cart_data["cart"]
         cart.items = []
         cart.revision += 1
         cart.save(update_fields=["items", "revision", "updated_at"])
         return catalog_schema._order_payload(order)
+
+
+class PlaceOrder(graphene.Mutation):
+    class Arguments:
+        payment_method = graphene.String(required=True, name="paymentMethod")
+        address = AddressInput(required=True)
+        tipping = graphene.Float(required=True)
+        order_date = graphene.String(required=True, name="orderDate")
+        is_picked_up = graphene.Boolean(required=True, name="isPickedUp")
+        special_instructions = graphene.String(name="specialInstructions")
+        coupon_code = graphene.String(name="couponCode")
+        instructions = graphene.String()
+        schedule_data = ScheduleDataInput(name="scheduleData")
+        is_priority = graphene.Boolean(name="isPriority")
+        idempotency_key = graphene.String(name="idempotencyKey")
+        checkout_quote_id = graphene.String(name="checkoutQuoteId")
+        restaurant = graphene.String()
+        order_input = graphene.List(OrderInput, name="orderInput")
+        taxation_amount = graphene.Float(name="taxationAmount")
+        delivery_charges = graphene.Float(name="deliveryCharges")
+
+    Output = OrderStubType
+
+    @staticmethod
+    def mutate(
+        _root,
+        info,
+        payment_method,
+        address,
+        tipping,
+        order_date,
+        is_picked_up,
+        restaurant=None,
+        order_input=None,
+        taxation_amount=0,
+        delivery_charges=0,
+        coupon_code=None,
+        instructions=None,
+        **kwargs,
+    ):
+        if not restaurant:
+            return PlaceSingleVendorOrder.mutate(
+                _root,
+                info,
+                payment_method=payment_method,
+                address=address,
+                tipping=tipping,
+                order_date=order_date,
+                is_picked_up=is_picked_up,
+                coupon_code=coupon_code,
+                instructions=instructions,
+                **{
+                    key: value
+                    for key, value in kwargs.items()
+                    if key
+                    in {
+                        "special_instructions",
+                        "schedule_data",
+                        "is_priority",
+                        "idempotency_key",
+                        "checkout_quote_id",
+                    }
+                },
+            )
+
+        account = _account_from_request(info.context)
+        if not account or account.role != DemoAccount.Role.CUSTOMER:
+            raise GraphQLError(
+                "Customer authentication required.",
+                extensions={"code": "UNAUTHENTICATED"},
+            )
+        if payment_method.upper() != "COD":
+            raise GraphQLError(
+                "Only cash on delivery is enabled in the local backend.",
+                extensions={"code": "PAYMENT_METHOD_UNAVAILABLE"},
+            )
+        if coupon_code:
+            raise GraphQLError(
+                "Coupons are not configured in the local backend.",
+                extensions={"code": "COUPON_UNAVAILABLE"},
+            )
+        if not order_input:
+            raise GraphQLError(
+                "The order must contain at least one product.",
+                extensions={"code": "BAD_USER_INPUT"},
+            )
+
+        try:
+            tip_amount = Decimal(str(tipping))
+            tax_amount = Decimal(str(taxation_amount or 0))
+            delivery_amount = Decimal(str(delivery_charges or 0))
+            latitude = Decimal(address.latitude)
+            longitude = Decimal(address.longitude)
+            parsed_order_date = parse_datetime(order_date)
+        except (InvalidOperation, TypeError, ValueError, ArithmeticError) as error:
+            raise GraphQLError(
+                "Order totals, address, or date are invalid.",
+                extensions={"code": "BAD_USER_INPUT"},
+            ) from error
+        if (
+            not tip_amount.is_finite()
+            or not tax_amount.is_finite()
+            or not delivery_amount.is_finite()
+            or min(tip_amount, tax_amount, delivery_amount) < 0
+            or max(tip_amount, tax_amount, delivery_amount) > Decimal("10000")
+            or parsed_order_date is None
+            or not latitude.is_finite()
+            or not longitude.is_finite()
+            or not Decimal("-90") <= latitude <= Decimal("90")
+            or not Decimal("-180") <= longitude <= Decimal("180")
+            or (not is_picked_up and not address.delivery_address.strip())
+        ):
+            raise GraphQLError(
+                "Order totals, address, or date are invalid.",
+                extensions={"code": "BAD_USER_INPUT"},
+            )
+        if timezone.is_naive(parsed_order_date):
+            parsed_order_date = timezone.make_aware(parsed_order_date)
+
+        try:
+            restaurant_id = int(restaurant)
+        except (TypeError, ValueError):
+            restaurant_id = None
+        restaurant_query = Restaurant.objects.filter(slug=restaurant)
+        if restaurant_id is not None:
+            restaurant_query = Restaurant.objects.filter(
+                Q(slug=restaurant) | Q(pk=restaurant_id)
+            )
+        restaurant_obj = restaurant_query.first()
+        business = (
+            BusinessProfile.objects.filter(
+                restaurant=restaurant_obj,
+                mode=BusinessProfile.Mode.MULTI,
+                owner__is_active=True,
+            ).first()
+            if restaurant_obj
+            else None
+        )
+        if business is None:
+            raise GraphQLError(
+                "This restaurant is not registered to receive local orders.",
+                extensions={"code": "BUSINESS_NOT_FOUND"},
+            )
+        if not restaurant_obj.is_available:
+            raise GraphQLError(
+                "This restaurant is not accepting orders.",
+                extensions={"code": "RESTAURANT_UNAVAILABLE"},
+            )
+
+        items = []
+        subtotal = Decimal("0")
+        for item_input in order_input:
+            quantity = item_input.quantity
+            if quantity is None or quantity < 1 or quantity > 99:
+                raise GraphQLError(
+                    "Product quantities must be between 1 and 99.",
+                    extensions={"code": "BAD_USER_INPUT"},
+                )
+            if item_input.addons:
+                raise GraphQLError(
+                    "Product add-ons are not configured in the local backend.",
+                    extensions={"code": "ADDONS_UNAVAILABLE"},
+                )
+            product = Product.objects.filter(
+                pk=item_input.food,
+                business=business,
+                is_active=True,
+                is_out_of_stock=False,
+            ).first()
+            variation = ProductVariation.objects.filter(
+                pk=item_input.variation,
+                product=product,
+                is_active=True,
+                is_out_of_stock=False,
+            ).first() if product else None
+            if product is None or variation is None:
+                raise GraphQLError(
+                    "A product in this order is unavailable.",
+                    extensions={"code": "PRODUCT_UNAVAILABLE"},
+                )
+            unit_price = variation.price
+            deal = ProductDeal.objects.filter(
+                variation=variation, is_active=True
+            ).first()
+            if deal:
+                if deal.discount_type == ProductDeal.DiscountType.PERCENTAGE:
+                    unit_price *= Decimal("1") - deal.discount_value / Decimal("100")
+                else:
+                    unit_price = max(
+                        Decimal("0"), unit_price - deal.discount_value
+                    )
+            line_total = unit_price * quantity
+            subtotal += line_total
+            items.append(
+                {
+                    "id": str(uuid4()),
+                    "foodId": str(product.pk),
+                    "food": str(product.pk),
+                    "title": product.title,
+                    "description": product.description,
+                    "image": product.image,
+                    "quantity": quantity,
+                    "variationId": str(variation.pk),
+                    "variationTitle": variation.title,
+                    "variationPrice": str(variation.price),
+                    "price": str(unit_price),
+                    "unitPrice": str(unit_price),
+                    "itemTotal": str(line_total),
+                    "specialInstructions": item_input.special_instructions or "",
+                }
+            )
+
+        if subtotal < restaurant_obj.minimum_order:
+            raise GraphQLError(
+                "The order does not meet the restaurant's minimum order amount.",
+                extensions={"code": "MINIMUM_ORDER_NOT_MET"},
+            )
+        try:
+            tax_rate = Decimal(str(restaurant_obj.tax))
+            configured_rate = business.delivery_settings.get("deliveryRate")
+            if configured_rate is None:
+                configuration = StoreConfiguration.objects.filter(pk=1).first()
+                configured_rate = (
+                    configuration.delivery_rate if configuration else Decimal("0")
+                )
+            server_delivery_amount = Decimal(str(configured_rate))
+        except (InvalidOperation, TypeError, ValueError) as error:
+            raise GraphQLError(
+                "The restaurant delivery settings are invalid.",
+                extensions={"code": "INVALID_DELIVERY_SETTINGS"},
+            ) from error
+        if (
+            not tax_rate.is_finite()
+            or tax_rate < 0
+            or tax_rate > 100
+            or not server_delivery_amount.is_finite()
+            or server_delivery_amount < 0
+        ):
+            raise GraphQLError(
+                "The restaurant delivery settings are invalid.",
+                extensions={"code": "INVALID_DELIVERY_SETTINGS"},
+            )
+        tax_amount = (subtotal * tax_rate / Decimal("100")).quantize(
+            Decimal("0.01"), rounding=ROUND_HALF_UP
+        )
+        delivery_amount = (
+            Decimal("0")
+            if is_picked_up or restaurant_obj.free_delivery
+            else server_delivery_amount
+        )
+        if not is_picked_up and (
+            not Decimal("-90") <= latitude <= Decimal("90")
+            or not Decimal("-180") <= longitude <= Decimal("180")
+        ):
+            raise GraphQLError(
+                "A valid delivery address is required.",
+                extensions={"code": "BAD_USER_INPUT"},
+            )
+        order = MultiVendorOrder.objects.create(
+            customer=account,
+            business=business,
+            order_id=f"MV-{uuid4().hex[:12].upper()}",
+            status="PENDING",
+            payment_method="COD",
+            payment_status="PENDING",
+            currency="CRC",
+            exchange_rate_to_usd=ExchangeRate.objects.filter(pk=1)
+            .values_list("sell_rate", flat=True)
+            .first(),
+            order_amount=subtotal + delivery_amount + tip_amount + tax_amount,
+            delivery_charges=delivery_amount,
+            tipping=tip_amount,
+            taxation_amount=tax_amount,
+            is_picked_up=is_picked_up,
+            order_date=parsed_order_date,
+            address={
+                "label": address.label,
+                "deliveryAddress": address.delivery_address,
+                "details": address.details or "",
+                "latitude": str(latitude),
+                "longitude": str(longitude),
+            },
+            items=items,
+            instructions=(instructions or "").strip(),
+        )
+        queue_business_event(
+            business,
+            "new_order",
+            "Nuevo pedido",
+            f"Pedido {order.order_id} recibido.",
+            {"orderId": order.order_id, "screen": "orders"},
+        )
+        expected_time = timezone.now() + timedelta(
+            minutes=business.restaurant.delivery_time
+        )
+        return {
+            "id": str(order.pk),
+            "order_id": order.order_id,
+            "order_status": order.status,
+            "status": order.status,
+            "payment_method": order.payment_method,
+            "payment_status": order.payment_status,
+            "currency": order.currency,
+            "exchange_rate_to_usd": (
+                float(order.exchange_rate_to_usd)
+                if order.exchange_rate_to_usd is not None
+                else None
+            ),
+            "order_amount": float(order.order_amount),
+            "paid_amount": 0,
+            "delivery_charges": float(order.delivery_charges),
+            "order_date": order.order_date.isoformat(),
+            "expected_time": expected_time.isoformat(),
+            "tipping": float(tip_amount),
+            "taxation_amount": float(tax_amount),
+            "created_at": order.created_at.isoformat(),
+            "is_picked_up": is_picked_up,
+            "instructions": order.instructions,
+            "restaurant": {
+                "id": str(restaurant_obj.pk),
+                "name": restaurant_obj.name,
+                "slug": restaurant_obj.slug,
+                "image": restaurant_obj.image,
+                "logo": restaurant_obj.logo,
+                "address": restaurant_obj.address,
+                "location": restaurant_obj.location,
+            },
+            "delivery_address": {
+                "deliveryAddress": address.delivery_address,
+                "details": address.details or "",
+                "label": address.label,
+                "latitude": str(latitude),
+                "longitude": str(longitude),
+            },
+            "items": [
+                {
+                    "id": item["id"],
+                    "food": item["food"],
+                    "title": item["title"],
+                    "description": item["description"],
+                    "image": item["image"],
+                    "quantity": item["quantity"],
+                    "variation_title": item["variationTitle"],
+                    "variation": {
+                        "id": item["variationId"],
+                        "title": item["variationTitle"],
+                        "price": float(item["variationPrice"]),
+                        "discounted": float(item["unitPrice"]),
+                    },
+                    "special_instructions": item["specialInstructions"],
+                }
+                for item in items
+            ],
+            "user": {
+                "id": str(account.pk),
+                "name": account.name,
+                "email": account.identifier,
+                "phone": account.phone,
+            },
+            "rider": None,
+        }
 
 
 class OwnerLogin(graphene.Mutation):
@@ -1133,7 +1530,7 @@ class Mutation(graphene.ObjectType):
     update_user_cart_count = UpdateSingleVendorCartCount.Field()
     clear_cart = ClearSingleVendorCart.Field()
     toggle_favorite_food_single_vendor = ToggleFavoriteFoodSingleVendor.Field()
-    place_order = PlaceSingleVendorOrder.Field()
+    place_order = PlaceOrder.Field()
 
 
 schema = graphene.Schema(query=Query, mutation=Mutation)

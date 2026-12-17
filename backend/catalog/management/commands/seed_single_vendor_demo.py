@@ -3,6 +3,7 @@ from django.core.management.base import BaseCommand, CommandError
 
 from catalog.models import (
     Banner,
+    BusinessProfile,
     Category,
     Product,
     ProductDeal,
@@ -26,6 +27,9 @@ class Command(BaseCommand):
                 "delivery_rate": "2.50",
             },
         )
+        business = BusinessProfile.objects.filter(
+            mode=BusinessProfile.Mode.SINGLE
+        ).first()
 
         categories = {}
         for sort_order, name, slug in (
@@ -105,6 +109,7 @@ class Command(BaseCommand):
             product, _ = Product.objects.get_or_create(
                 slug=slug,
                 defaults={
+                    "business": business,
                     "category": categories[category_slug],
                     "title": title,
                     "description": description,
@@ -112,6 +117,9 @@ class Command(BaseCommand):
                     "sort_order": sort_order,
                 },
             )
+            if business and product.business_id is None:
+                product.business = business
+                product.save(update_fields=["business"])
             variation, _ = ProductVariation.objects.get_or_create(
                 product=product,
                 title="Regular",
