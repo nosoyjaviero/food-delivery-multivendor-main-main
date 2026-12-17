@@ -151,6 +151,7 @@ flowchart TD
     H -- No --> J[Informar que no está disponible]
     I --> Z((Fin))
     J --> Z
+    J --> Z
     E --> Z
 ```
 
@@ -168,8 +169,9 @@ flowchart LR
 ## 4. Carrito y checkout
 
 Rutas: `/order/checkout`.
-Estado: carrito persistente, precios calculados por servidor, validación de zona
-y checkout están **pendientes**.
+Estado: el backend tiene operaciones básicas de carrito y checkout COD
+persistente monovendedor/multivendedor. El carrito completo con opciones,
+validación integral de inventario/precios y pagos en línea siguen **pendientes**.
 
 ### Secuencia
 
@@ -179,33 +181,33 @@ sequenceDiagram
     participant Web
     participant API as Django GraphQL
     participant DB as PostgreSQL
-    Cliente->>Web: Agrega producto y opciones
-    Web-->>API: GetUserCart / UserCartData [PENDIENTE]
-    API-->>DB: Guardar líneas y cantidades [PENDIENTE]
-    Cliente->>Web: Abre checkout
-    Web-->>API: CalculateCheckout y validar dirección [PENDIENTE]
-    API-->>DB: Verificar precio, stock, zona, cupón e impuestos [PENDIENTE]
-    API-->>Web: Desglose autoritativo [PENDIENTE]
-    Web-->>Cliente: Mostrar total para confirmar
+    Cliente->>Web: Agrega productos al carrito
+    Web->>API: userCartData / updateUserCartCount [PARCIAL]
+    API->>DB: Guardar carrito básico del cliente
+    Cliente->>Web: Confirma dirección y pedido contra entrega
+    Web->>API: placeOrder [ACTUAL]
+    API->>DB: Validar líneas y persistir pedido COD e items
+    DB-->>API: Pedido y snapshot de moneda/tasa disponible
+    API-->>Web: Confirmación de pedido
+    Web-->>Cliente: Mostrar "Order placed" y referencia
+    Note over Web,API: Pagos online, carrito completo y cotización integral [PENDIENTE]
 ```
 
 ### Actividad
 
 ```mermaid
 flowchart TD
-    A((Inicio)) --> B[Agregar producto, variación y cantidad]
-    B --> C[Backend valida que producto y precio sean vigentes]
-    C --> D{Hay stock y pertenece a la tienda?}
-    D -- No --> E[Rechazar línea y explicar motivo]
-    D -- Sí --> F[Guardar/actualizar carrito]
-    F --> G[Cliente selecciona dirección]
-    G --> H[Validar dirección dentro de zona]
-    H --> I[Calcular entrega, impuestos, cupón y propina en servidor]
-    I --> J{Datos válidos?}
-    J -- No --> K[Devolver errores por campo]
-    J -- Sí --> L[Mostrar total calculado]
-    L --> Z((Fin))
-    E --> Z
+    A((Inicio)) --> B[Agregar producto y cantidad]
+    B --> C[Actualizar carrito básico]
+    C --> D[Cliente confirma dirección y COD]
+    D --> E[Backend valida y crea pedido persistente]
+    E --> F{Pedido aceptado?}
+    F -- No --> G[Mostrar error; no confirmar]
+    F -- Sí --> H[Guardar pedido en CRC y mostrar referencia]
+    H --> I[Negocio recibe pedido en portal REST]
+    I --> J[Asignar repartidor desde portal]
+    J --> K[Preparar y actualizar estado]
+    G --> Z((Fin))
     K --> Z
 ```
 
@@ -221,20 +223,25 @@ flowchart LR
         B[Envía cambios del carrito]
         G[Muestra desglose]
     end
-    subgraph Backend_pendiente
-        C[Valida identidad y tienda]
-        D[(Persistir carrito)]
-        E[Valida inventario, zona y reglas]
-        F[Calcula total sin confiar en el navegador]
+    subgraph Backend_actual
+        C[Procesa carrito básico y checkout COD]
+        D[(Persistir pedido e items)]
+        E[Guardar moneda CRC y tasa disponible]
     end
-    A --> B --> C --> D --> E --> F --> G --> H
+    subgraph Pendiente
+        F[Carrito completo, reglas de precio y pagos online]
+    end
+    A --> B --> C --> D --> E --> G --> H
+    F -. requiere implementación .-> C
 ```
 
 ## 5. Cuenta de cliente, perfil y direcciones
 
 Rutas: `/profile`, `/profile/settings`, `/profile/addresses`.
-Estado: `profile` devuelve datos básicos; direcciones y preferencias persistentes
-no están completas.
+Estado: `profile` devuelve datos básicos y direcciones guardadas. Crear, editar,
+eliminar y seleccionar direcciones están implementados; favoritos de
+restaurantes también persisten. Actualización general del perfil y preferencias
+siguen pendientes.
 
 ### Secuencia
 
@@ -248,9 +255,12 @@ sequenceDiagram
     Web->>API: profile
     API->>DB: Buscar DemoAccount [ACTUAL]
     DB-->>API: Nombre, email y teléfono
-    API-->>Web: Perfil con addresses=[] y favourite=[] [PARCIAL]
-    Cliente->>Web: Edita perfil o dirección
-    Web-->>API: UpdateUser / CreateAddress [PENDIENTE]
+    API-->>Web: Perfil con direcciones y favoritos [PARCIAL]
+    Cliente->>Web: Crea, edita, selecciona o elimina dirección
+    Web->>API: createAddress / editAddress / selectAddress / deleteAddress [ACTUAL]
+    API->>DB: Validar y persistir dirección del cliente
+    DB-->>API: Direcciones y selección actualizadas
+    API-->>Web: Perfil actualizado
 ```
 
 ### Actividad
@@ -262,12 +272,14 @@ flowchart TD
     C -- No --> D[Solicitar inicio de sesión]
     C -- Sí --> E[Leer perfil actual]
     E --> F{Operación solo lectura?}
-    F -- Sí --> G[Mostrar perfil]
-    F -- No --> H[Validar y guardar cambios]
-    H --> I[Hoy no hay mutación de perfil ni direcciones]
+    F -- Sí --> G[Mostrar perfil, direcciones y favoritos]
+    F -- No --> H{Edita una dirección?}
+    H -- Sí --> I[Validar propiedad y guardar por CRUD de direcciones]
+    H -- No --> J[Edición general del perfil pendiente]
     D --> Z((Fin))
     G --> Z
     I --> Z
+    J --> Z
 ```
 
 ### Proceso
@@ -278,8 +290,9 @@ flowchart LR
     B --> C[Django verifica cuenta]
     C --> D[(Leer cuenta)]
     D --> E[Responder perfil básico]
-    B -. escritura pendiente .-> F[Crear modelos y CRUD de direcciones/preferencias]
-    F -. pendiente .-> D
+    B --> F[Validar y persistir direcciones/favoritos]
+    F --> D
+    B -. perfil y preferencias pendientes .-> G[Completar CRUD de perfil]
 ```
 
 ## 6. Autenticación y registro
@@ -349,7 +362,8 @@ flowchart LR
 ## 7. Pagos
 
 Rutas: `/stripe/success`, `/stripe/cancel`, `/stripe/pending`.
-Estado: el backend local aún no crea pagos ni valida webhooks.
+Estado: pagos electrónicos y webhooks siguen pendientes. El checkout sí permite
+crear pedidos COD persistentes; no procesa un cobro electrónico.
 
 ### Secuencia
 
@@ -360,51 +374,51 @@ sequenceDiagram
     participant API as Django GraphQL
     participant PSP as Stripe/PayPal
     participant DB as PostgreSQL
-    Cliente->>Web: Confirma pedido y método de pago
-    Web-->>API: Solicitar pago con ID de pedido [PENDIENTE]
-    API-->>PSP: Crear intento con importe calculado [PENDIENTE]
-    PSP-->>Web: Autorización/resultado
-    PSP-->>API: Webhook firmado [PENDIENTE]
-    API-->>DB: Guardar estado de pago y pedido [PENDIENTE]
-    Web-->>Cliente: Mostrar resultado verificado
+    Cliente->>Web: Confirma pedido
+    alt Pago contra entrega (COD)
+        Web->>API: placeOrder [ACTUAL]
+        API->>DB: Guardar pedido con pago contra entrega
+        API-->>Web: Pedido creado
+    else Pago electrónico
+        Web->>API: Solicitar intento de pago [PENDIENTE]
+        API->>PSP: Crear intento con importe validado [PENDIENTE]
+        PSP-->>API: Resultado
+        PSP->>API: Webhook firmado [PENDIENTE]
+        API->>DB: Verificar evento y registrar pago [PENDIENTE]
+        API-->>Web: Estado verificado [PENDIENTE]
+    end
 ```
 
 ### Actividad
 
 ```mermaid
 flowchart TD
-    A((Inicio)) --> B[Backend recibe pedido confirmado]
-    B --> C[Recalcular importe y validar pedido]
-    C --> D{Pedido válido?}
-    D -- No --> E[Rechazar antes de cobrar]
-    D -- Sí --> F[Crear intento en proveedor]
-    F --> G{Proveedor autoriza?}
-    G -- No --> H[Guardar fallo o pendiente]
-    G -- Sí --> I[Esperar webhook firmado]
-    I --> J{Firma e importe coinciden?}
-    J -- No --> K[No marcar como pagado y alertar]
-    J -- Sí --> L[Registrar pago y avanzar pedido]
-    L --> Z((Fin))
+    A((Inicio)) --> B[Cliente confirma pedido]
+    B --> C{Método contra entrega?}
+    C -- Sí --> D[Guardar pedido COD en CRC]
+    D --> E[Devolver confirmación]
+    C -- No --> F[Flujo de pago electrónico pendiente]
+    F --> Z((Fin))
     E --> Z
-    H --> Z
-    K --> Z
 ```
 
 ### Proceso
 
 ```mermaid
 flowchart LR
-    A[Cliente elige método] --> B[Backend calcula total]
-    B -. pendiente .-> C[Proveedor autoriza o rechaza]
-    C -. webhook firmado pendiente .-> D[Backend verifica evento]
-    D -. pendiente .-> E[(Registrar Payment y transición del pedido)]
-    E --> F[Web muestra resultado confirmado]
+    A[Cliente confirma pedido] --> B{COD?}
+    B -- Sí --> C[placeOrder persiste pedido e items]
+    C --> D[Web muestra confirmación]
+    B -- No --> E[Flujo de pago online y webhook pendientes]
 ```
 
 ## 8. Historial, pedidos y seguimiento
 
 Rutas: `/profile/order-history`, `/order/[id]/tracking`.
-Estado: no existen modelos ni consultas de pedidos en Django.
+Estado: historial, detalle y seguimiento de pedidos COD persistentes están
+implementados en GraphQL. La ubicación del repartidor y las actualizaciones en
+vivo siguen pendientes; la operación diaria del negocio/repartidor se gestiona
+en el portal REST, no en los paneles tradicionales.
 
 ### Secuencia
 
@@ -416,12 +430,12 @@ sequenceDiagram
     participant DB as PostgreSQL
     participant Repartidor
     Cliente->>Web: Abre historial o seguimiento
-    Web-->>API: Orders / SingleVendorOrderTracking [PENDIENTE]
-    API-->>DB: Leer pedidos y eventos [PENDIENTE]
-    DB-->>API: Pedido y estado [PENDIENTE]
-    API-->>Web: Datos autorizados por cliente [PENDIENTE]
-    Repartidor-->>API: Ubicación/estado [PENDIENTE]
-    API-->>Web: Suscripción de seguimiento [PENDIENTE]
+    Web->>API: GetUsersActiveOrders / GetUsersPastOrders / detalle [ACTUAL]
+    API->>DB: Leer pedidos propios y estados persistidos
+    DB-->>API: Pedidos del cliente
+    API-->>Web: Historial/detalle/seguimiento [ACTUAL]
+    Repartidor-->>API: Ubicación en vivo [PENDIENTE]
+    API-->>Web: Suscripción de tracking [PENDIENTE]
 ```
 
 ### Actividad
@@ -432,9 +446,9 @@ flowchart TD
     B --> C[Validar token y propiedad del pedido]
     C --> D{Pertenece al cliente?}
     D -- No --> E[Responder no autorizado/no encontrado]
-    D -- Sí --> F[Leer estado, líneas y pago]
+    D -- Sí --> F[Leer estado, líneas e importes]
     F --> G{Está en curso?}
-    G -- Sí --> H[Actualizar ubicación/estado en vivo]
+    G -- Sí --> H[Mostrar último estado persistido]
     G -- No --> I[Mostrar estado final e historial]
     H --> Z((Fin))
     I --> Z
@@ -446,9 +460,9 @@ flowchart TD
 ```mermaid
 flowchart LR
     A[Cliente consulta pedido] --> B[Web solicita por token e ID]
-    B -. pendiente .-> C[Django autoriza propietario]
-    C -. pendiente .-> D[(Order, OrderItem y OrderEvent)]
-    D --> E[Web presenta historial]
+    B --> C[Django autoriza propietario]
+    C --> D[(Leer pedido COD e items persistidos)]
+    D --> E[Web presenta historial y estado]
     F[Repartidor reporta eventos] -. pendiente .-> D
     D -. evento en vivo pendiente .-> E
 ```

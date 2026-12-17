@@ -13,6 +13,8 @@ La cobertura actual del backend Django y las funciones pendientes están
 documentadas en [BACKEND_FALTANTES.md](./BACKEND_FALTANTES.md). Los diagramas
 paso a paso de secuencia, actividad y proceso están en la carpeta
 [diagramas/](./diagramas/README.md).
+La evaluación de tipos de negocios para probar en la Zona Sur está en
+[NEGOCIOS_MULTIVENDEDOR_ZONA_SUR.md](./NEGOCIOS_MULTIVENDEDOR_ZONA_SUR.md).
 
 ## Direcciones locales
 
@@ -28,20 +30,27 @@ paso a paso de secuencia, actividad y proceso están en la carpeta
 | B / H | APK cliente multivendedor / monovendedor | `generated-apks/enatega-customer-multivendor.apk` / `generated-apks/enatega-customer-monovendor.apk` |
 | API local | Django / GraphQL | [http://127.0.0.1:8000/graphql](http://127.0.0.1:8000/graphql) |
 
-### API REST de mapas (modo demo por defecto)
+### APIs REST auxiliares
+
+El backend usa `MAPS_MODE=public` por defecto. `mock` queda para pruebas
+controladas y no ofrece direcciones ni nombres de calles reales.
 
 | Endpoint | Uso |
 | --- | --- |
 | `GET /api/maps/config` | Devuelve modo, estilo base y atribución |
 | `GET /api/maps/search?q=San%20Jos%C3%A9` | Busca lugares; modo `mock` usa ejemplos de Costa Rica |
-| `GET /api/maps/route?startLat=9.93&startLon=-84.08&endLat=9.94&endLon=-84.09&vehicleType=bicycle` | Calcula una ruta para bicicleta, moto o carro |
+| `GET /api/maps/reverse-geocode?latitude=9.93&longitude=-84.08&language=es` | Busca una dirección asociada con el pin |
+| `GET /api/maps/route?startLat=9.93&startLon=-84.08&endLat=9.94&endLon=-84.09&vehicleType=bicycle` | Calcula una ruta, distancia, duración y nombres disponibles de vías |
 | `GET /api/maps/demo-dispatch` | Simulación ficticia; solo con `DJANGO_DEBUG=true` y `MAPS_MODE=mock` |
+| `GET /api/exchange-rate` | Consulta tipo de cambio CRC/USD de Hacienda, tasas compra/venta y fecha |
 
-El modo se configura en `backend/.env` con `MAPS_MODE=mock` o `MAPS_MODE=public`.
-Las apps móviles deben configurar `EXPO_PUBLIC_MAPS_API_URL`; la web y el panel
-deben configurar `NEXT_PUBLIC_MAPS_API_URL` con la URL base del backend. La URL
-debe ser accesible desde el dispositivo o navegador. Para producción, define
-también `DJANGO_CORS_ALLOWED_ORIGINS` y usa un proveedor con SLA.
+Las apps móviles deben configurar `EXPO_PUBLIC_MAPS_API_URL`; la web y el
+portal/panel deben configurar `NEXT_PUBLIC_MAPS_API_URL` (o
+`NEXT_PUBLIC_SERVER_URL`) con la URL base del backend. La dirección que escribió
+el cliente y el pin confirmado siguen siendo la referencia, especialmente en
+zonas rurales. Las direcciones históricas guardadas como `latitud, longitud` no
+se corrigen automáticamente. Los proveedores públicos no tienen SLA; para
+producción comercial se necesita un proveedor y capacidad adecuados.
 
 ## K. Portal de negocios
 
@@ -51,10 +60,18 @@ estado, registrar repartidores y asignar automáticamente el mejor disponible.
 Inicia Django con la opción `7`, luego elige `K` y selecciona Local o Internet.
 Para un negocio nuevo usa la pantalla **Registrar negocio**; el acceso por
 Google requiere un Client ID configurado en Django y en el portal.
+La app móvil de negocio ofrece login, pedidos, actualización de estados,
+asignación automática, selector de visualización CRC/USD y notificaciones push
+de pedidos y operaciones. Productos, ofertas y configuración se administran
+desde el portal web.
 
 En modo Internet, comparte la URL HTTPS del portal que imprime el lanzador,
 no la URL de la API. El backend debe permitir el origen del portal en
 `DJANGO_CORS_ALLOWED_ORIGINS`.
+La pantalla móvil de negocio usa `EXPO_PUBLIC_BUSINESS_API_URL`; para abrir el
+portal web desde el teléfono, configura también
+`EXPO_PUBLIC_BUSINESS_PORTAL_URL`. Las notificaciones push requieren un
+dispositivo físico, permisos y `extra.eas.projectId` de Expo.
 
 Las rutas de perfil, pedidos y administración pueden requerir iniciar sesión.
 Los enlaces dinámicos usan valores de ejemplo para que puedas abrir la pantalla;
@@ -288,6 +305,11 @@ detalles en [FIREBASE_Y_BACKEND.md](./FIREBASE_Y_BACKEND.md).
 La app web también expone `GET /api/maps/reverse-geocode`, que valida
 coordenadas y reenvía la solicitud al servicio REST configurado para el modo
 activo. Requiere `latitude` y `longitude`; acepta `mode` y `language`.
+El endpoint `GET /api/exchange-rate` entrega tasas oficiales de compra y venta,
+fecha de vigencia y marca si se usó un dato almacenado desactualizado. El portal
+web y la pantalla móvil de negocio permiten cambiar la presentación CRC/USD;
+los pedidos nuevos se guardan en CRC y conservan la tasa asociada cuando está
+disponible. No es una integración de pagos en línea.
 
 La presencia de una pantalla en este inventario indica que existe una ruta
 Next.js; no garantiza que todas las operaciones de administración estén
@@ -379,6 +401,7 @@ backend también debe autorizar cada operación y recurso.
 | `/home/orders` | Pedidos de la tienda |
 | `/home/orders/processing` | Pedidos en proceso |
 | `/home/orders/delivered` | Pedidos entregados |
+| `/business-portal` | Portal móvil de negocio: pedidos, asignación, notificaciones y presentación CRC/USD |
 | `/home/profile` | Perfil de tienda |
 | `/home/bank-management` | Datos bancarios |
 | `/home/help` | Ayuda |
@@ -397,3 +420,8 @@ Estas dos apps incluyen rutas anidadas con segmentos repetidos en grupos
 `(routes)`; revisar los enlaces generados por Expo Router al validar navegación
 real. Una exportación web confirma que el bundle compila, pero no demuestra que
 cada flujo funcione contra la API.
+
+La ruta móvil `/business-portal` es un módulo adicional integrado con la API
+REST `/api/portal/`; no sustituye el flujo GraphQL de la app tradicional de
+tienda. El selector CRC/USD de negocio cambia la presentación, no la moneda de
+cobro.

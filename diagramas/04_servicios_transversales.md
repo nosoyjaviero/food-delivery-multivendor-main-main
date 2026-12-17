@@ -1,7 +1,8 @@
-# Servicios transversales pendientes del backend
+# Servicios transversales del backend
 
-Estos flujos son necesarios para varios módulos de las opciones 1, 2 y 3. Se
-marcan como pendientes cuando el backend local aún no ofrece el servicio.
+Estos flujos son necesarios para varios módulos de las opciones 1, 2 y 3.
+Algunos ya están integrados parcialmente; los límites y pendientes se indican
+en cada sección.
 
 ## 1. Autorización y protección de datos
 
@@ -60,8 +61,10 @@ flowchart LR
 
 ## 2. Email, SMS, OTP y notificaciones push
 
-Estado: los campos de tokens/configuración existen, pero no hay envío ni
-verificación real de OTP, correo o push en el backend local.
+Estado: el envío/verificación de OTP y los avisos generales por email/SMS/push
+siguen pendientes. Como excepción, el portal móvil de negocios ya registra
+tokens Expo y recibe push de pedidos y operaciones; el alcance está descrito
+en la sección 8.
 
 ### Secuencia
 
@@ -278,21 +281,147 @@ flowchart LR
 
 ## 6. Mapas, geocodificación y rutas
 
-Estado: se eligió MapLibre con OpenStreetMap para pruebas, pero la integración
-no está implementada en las apps ni en el backend local. Geocodificación,
-cálculo de rutas y ETA siguen pendientes. Las teselas públicas de OSM son solo
-para pruebas y no deben tratarse como infraestructura comercial.
+Estado: **integrado parcialmente**. Django expone configuración, búsqueda,
+geocodificación inversa y rutas. `MAPS_MODE=public` es el predeterminado;
+`mock` queda para pruebas. Web y apps muestran la dirección escrita del cliente
+y nombres de vías cuando el proveedor los devuelve. No hay SLA, cobertura
+garantizada en zonas rurales, ETA dinámica ni actualización continua del rider.
 
 ```mermaid
 sequenceDiagram
     actor Usuario
     participant App as Web/app
-    participant Mapa as MapLibre [PENDIENTE]
-    participant Geo as Proveedor de geocodificación/rutas [PENDIENTE]
-    participant API as Backend local
-    Usuario->>App: Selecciona o confirma una dirección
-    App->>Mapa: Mostrar mapa y marcadores [PENDIENTE]
-    App->>Geo: Buscar dirección o calcular ruta [PENDIENTE]
-    Geo-->>App: Coordenadas, ruta y ETA [PENDIENTE]
-    App->>API: Guardar ubicación autorizada [PENDIENTE]
+    participant Mapa as MapLibre
+    participant API as Django /api/maps
+    participant Geo as Nominatim
+    participant Ruta as OSRM público
+    Usuario->>App: Escribe dirección y confirma el pin
+    App->>Mapa: Mostrar ubicación sin sustituir el texto del usuario
+    alt Geocodificación inversa
+        App->>API: GET /reverse-geocode?latitude=...&longitude=...
+        API->>Geo: Resolver dirección, si MAPS_MODE=public
+        Geo-->>API: Dirección normalizada o sin resultado
+        API-->>App: Dirección legible o ZERO_RESULTS
+    else Cálculo de ruta
+        App->>API: GET /route?startLat=...&endLat=...
+        API->>Ruta: Calcular geometría y nombres de vías
+        Ruta-->>API: Ruta, distancia, duración y nombres disponibles
+        API-->>App: Datos de ruta validados y cacheados
+    end
+    App-->>Usuario: Mostrar dirección, pin y vías disponibles
+    Note over App,API: En zonas rurales se confirma con señas locales y el cliente
+```
+
+Direcciones históricas que contienen solo `latitud, longitud` no se
+sobrescriben automáticamente. Se deben confirmar con el cliente antes de
+despachar. Los servicios públicos y las teselas de OpenFreeMap/OpenStreetMap
+requieren conexión y no ofrecen SLA comercial.
+
+## 7. Tipo de cambio y presentación CRC/USD
+
+Estado: `GET /api/exchange-rate` consulta la API oficial de Hacienda y guarda
+tasas de compra/venta, fecha y momento de consulta. La respuesta usa la tasa de
+venta para el equivalente USD; cachea hasta 12 horas y marca como desactualizada
+la última tasa disponible si la consulta falla. Los pedidos nuevos se almacenan
+en CRC y guardan la tasa disponible; los anteriores conservan moneda e importes.
+El portal web y la app móvil de negocio permiten cambiar la presentación CRC/USD,
+no hacer un cobro electrónico.
+
+```mermaid
+sequenceDiagram
+    actor Negocio
+    participant Portal as Portal web/app móvil
+    participant API as Django /api/exchange-rate
+    participant Cache as ExchangeRate en PostgreSQL
+    participant Hacienda as API Hacienda
+    Negocio->>Portal: Elige mostrar CRC o USD
+    Portal->>API: GET /api/exchange-rate
+    API->>Cache: Buscar tasa vigente
+    alt tasa almacenada menor de 12 h
+        Cache-->>API: compra, venta, fecha
+    else requiere actualizar
+        API->>Hacienda: GET indicadores/tc/dolar
+        Hacienda-->>API: compra, venta y fecha
+        API->>Cache: Guardar respuesta válida
+    end
+    alt Hacienda no responde y hay tasa previa
+        API-->>Portal: Tasa previa con isStale=true
+    else no existe tasa válida
+        API-->>Portal: 503 EXCHANGE_RATE_UNAVAILABLE
+    else tasa disponible
+        API-->>Portal: CRC/USD, rateType=venta y fecha
+    end
+    Portal-->>Negocio: Presenta equivalencia; no modifica el pedido
+```
+
+```mermaid
+flowchart TD
+    A((Inicio)) --> B[Portal pide GET /api/exchange-rate]
+    B --> C{Hay tasa en caché menor de 12 h?}
+    C -- Sí --> D[Usar tasa guardada]
+    C -- No --> E[Consultar Hacienda]
+    E --> F{Respuesta válida?}
+    F -- Sí --> G[Guardar compra, venta y fecha]
+    F -- No --> H{Existe una tasa anterior?}
+    H -- Sí --> I[Servir anterior con isStale=true]
+    H -- No --> J[503: tasa no disponible]
+    D --> K[Convertir solo para presentación]
+    G --> K
+    I --> K
+    K --> L[Conservar CRC y snapshot del pedido]
+    J --> Z((Fin))
+    L --> Z
+```
+
+La conversión inicial de precios USD→CRC se ejecuta por separado con
+`manage.py convert_prices_to_crc`; el comando evita convertir una base ya
+marcada CRC. La tasa de Hacienda no sustituye un proveedor de pagos habilitado
+para CRC.
+
+## 8. Notificaciones push de eventos para negocios
+
+Estado: la app móvil del negocio solicita permisos Expo, registra su token en
+`POST /api/portal/notifications/devices` y lo elimina al cerrar sesión. Django
+envía después del commit eventos de nuevo pedido, estado/pago, asignación de
+repartidor y cambios de productos/ofertas. Los avisos generales a clientes,
+email/SMS, cola durable y reintentos siguen pendientes.
+
+```mermaid
+sequenceDiagram
+    actor Negocio
+    participant App as App móvil de negocio
+    participant API as Django REST /api/portal
+    participant DB as PostgreSQL
+    participant Expo as Expo Push Service
+    Negocio->>App: Inicia sesión en dispositivo físico
+    App->>Expo: Solicitar token de notificaciones
+    Expo-->>App: ExpoPushToken
+    App->>API: POST /notifications/devices con Bearer y plataforma
+    API->>DB: Validar cuenta STORE y persistir token
+    API-->>App: Token registrado
+    API->>DB: Confirmar pedido/cambio operativo dentro de transacción
+    DB-->>API: Commit
+    API->>Expo: Enviar título, mensaje y evento
+    Expo-->>App: Push de pedido, estado, pago o catálogo
+    App-->>Negocio: Actualizar lista de pedidos al recibir/tocar el aviso
+```
+
+```mermaid
+flowchart TD
+    A((Inicio)) --> B[App pide permiso y registra ExpoPushToken]
+    B --> C{Token válido y cuenta de negocio?}
+    C -- No --> D[Mostrar error; no registrar dispositivo]
+    C -- Sí --> E[Guardar token asociado al negocio]
+    E --> F[Negocio ejecuta una operación]
+    F --> G[Commit de la transacción]
+    G --> H{Hay dispositivos activos?}
+    H -- No --> I[Terminar sin envío]
+    H -- Sí --> J[Enviar evento a Expo después del commit]
+    J --> K{Expo acepta el envío?}
+    K -- Sí --> L[App recibe y recarga pedidos]
+    K -- No --> M[Registrar fallo; no hay reintento durable]
+    D --> Z((Fin))
+    I --> Z
+    L --> Z
+    M --> Z
 ```

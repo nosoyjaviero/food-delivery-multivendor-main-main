@@ -4,6 +4,9 @@ Las rutas de Expo Router están en [RUTAS_Y_MODULOS.md](../RUTAS_Y_MODULOS.md).
 La app tiene inicio de sesión, ubicación, pedidos, chat, perfil, horario,
 vehículo, ganancias y billetera. El backend local autentica cuentas demo de
 repartidor, pero no ofrece pedidos, asignación, ubicación en vivo ni liquidación.
+El mapa compartido puede mostrar la dirección escrita del cliente y los nombres
+de vías que entregue el proveedor; esto no significa que la app rider tenga ya
+un pedido asignado o tracking conectado al backend.
 
 ## Flujo operativo
 
@@ -20,6 +23,8 @@ sequenceDiagram
     API-->>App: Token
     App->>API: Solicitar pedidos disponibles [PENDIENTE]
     API-->>App: Asignaciones pendientes [PENDIENTE]
+    Rider->>App: Abre el mapa de una entrega
+    App-->>Rider: Muestra dirección escrita y vías disponibles [PARCIAL]
     Rider->>App: Acepta pedido y comparte ubicación
     App-->>API: Estado/ubicación autenticados [PENDIENTE]
     API-->>DB: Guardar asignación y eventos [PENDIENTE]
@@ -51,6 +56,8 @@ flowchart TD
 Ganancias, retiros, datos bancarios, horario, tipo de vehículo, idioma y ayuda
 requieren consultas/mutaciones persistentes y autorización por repartidor. En
 el backend local son pendientes aunque las pantallas móviles existan.
+La asignación automática que funciona actualmente pertenece al portal de
+negocios REST; no alimenta todavía la lista de pedidos de esta app rider.
 
 ## Selección simulada de candidatos
 

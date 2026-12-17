@@ -1,8 +1,9 @@
 # MapLibre, geocodificación y rutas
 
 Este diagrama describe el servicio de mapas de Django y su integración con las
-apps, la web y los paneles mediante MapLibre. El modo predeterminado es `mock`;
-`public` utiliza proveedores OSM sujetos a sus límites y disponibilidad.
+apps, la web y los paneles mediante MapLibre. El modo predeterminado es
+`public`; `mock` queda para pruebas. Los proveedores públicos tienen límites,
+cobertura incompleta y disponibilidad variable.
 
 ## Secuencia de búsqueda y rutas
 
@@ -20,10 +21,10 @@ sequenceDiagram
     Note over App,Tiles: La carga de teselas va directa al proveedor
     App->>API: GET /config
     API-->>App: modo, URL del estilo y atribución
-    Usuario->>App: Busca dirección o destino
+    Usuario->>App: Busca una dirección o confirma el pin
     App->>API: GET /search?q=...
     alt MAPS_MODE=mock
-        API-->>App: Lugares ficticios de Costa Rica
+        API-->>App: Lugares de ejemplo disponibles en modo mock
     else MAPS_MODE=public
         API->>Cache: Busca resultado cacheado
         alt resultado no cacheado
@@ -43,9 +44,16 @@ sequenceDiagram
             Route-->>API: Ruta, distancia y duración
             API->>Cache: Guarda ruta temporalmente
         end
-        API-->>App: Coordenadas GeoJSON, distancia y duración
+        API-->>App: Coordenadas GeoJSON, distancia, duración y roadNames
     end
-    App-->>Usuario: Dibuja la ruta sobre MapLibre
+    opt El usuario necesita la dirección legible del pin
+        App->>API: GET /reverse-geocode?latitude=...&longitude=...
+        API->>Geo: Nominatim reverse (si MAPS_MODE=public)
+        Geo-->>API: Dirección normalizada o sin resultado
+        API-->>App: formattedAddress/city o ZERO_RESULTS
+    end
+    App-->>Usuario: Muestra dirección escrita, pin y vías disponibles
+    Note over App,Usuario: La dirección del cliente y sus señas son la referencia rural
 ```
 
 ## Simulación de repartidores
@@ -68,15 +76,20 @@ flowchart TD
 
 ## Estado y límites
 
-- **Implementado y probado:** endpoints de configuración, búsqueda, rutas,
-  validación de coordenadas/vehículo y ranking ficticio. Hay pruebas dirigidas
-  para los tres vehículos.
-- **Integrado:** mapas cliente y repartidor, direcciones y checkout web,
-  seguimiento, búsqueda de lugares y edición de ubicación/zonas en los paneles.
-  Los clientes deben apuntar `EXPO_PUBLIC_MAPS_API_URL` o
-  `NEXT_PUBLIC_MAPS_API_URL` al backend.
-- **Pendiente:** despacho persistente, asignación real y ubicación en tiempo
-  real. La integración usa proveedores públicos de teselas y no incluye SLA.
-- Las teselas se piden directamente a OpenFreeMap; `mock` simula búsqueda y
-  rutas, no descarga teselas ficticias. Los servicios públicos no ofrecen SLA
-  y no se consideran una infraestructura comercial garantizada.
+- **Implementado y probado:** configuración, búsqueda, geocodificación
+  inversa, rutas, nombres de vías cuando están disponibles, validación de
+  coordenadas/vehículo, caché y ranking de candidatos de prueba.
+- **Integrado:** los mapas cliente, repartidor y web presentan el texto de
+  dirección guardado; las vistas web y de repartidor muestran nombres de vías
+  disponibles. MapLibre también se usa en selección de dirección, checkout,
+  seguimiento y configuración administrativa de ubicación/zonas.
+- **Pendiente:** ETA viva, actualización continua de ubicación, selección
+  dinámica del mejor repartidor por ruta real y despacho persistente asociado a
+  la simulación.
+- `MAPS_MODE=public` usa Nominatim y routing.openstreetmap.de; `mock` no debe
+  utilizarse para una ubicación comercial real. Las teselas se piden
+  directamente a OpenFreeMap. Los servicios públicos no ofrecen SLA.
+- Las direcciones históricas guardadas como un par `latitud, longitud` no se
+  corrigen automáticamente. Confirma la dirección escrita, señas y pin con el
+  cliente antes de despachar; en zonas rurales el camino calculado puede no
+  terminar en la entrada exacta.

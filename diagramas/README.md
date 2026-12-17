@@ -13,7 +13,7 @@ pantallas/código donde corresponde. Las rutas que delimitan el alcance están e
 - [Opciones 2 y 3: paneles administrativos compartidos](./02_paneles_administracion.md)
 - [Opción 3: funciones exclusivas monovendedor](./03_exclusivos_monovendedor.md)
 - [Recorrido de alta de negocio y productos](../RECORRIDO_NEGOCIO_PRODUCTOS.me)
-- [Servicios transversales pendientes](./04_servicios_transversales.md)
+- [Servicios transversales: mapas, moneda y notificaciones](./04_servicios_transversales.md)
 - [App móvil de cliente](./05_app_cliente_movil.md)
 - [App móvil de repartidor](./06_app_repartidor.md)
 - [App móvil de tienda/vendedor](./07_app_tienda.md)
@@ -39,6 +39,7 @@ acciones, decisiones y finales. Mermaid no tiene un tipo nativo
   API que ya funcione.
 - Las flechas discontinuas en secuencias señalan una llamada pendiente.
 
-Los diagramas describen el flujo deseado de cada pantalla y señalan dónde se
-detiene hoy el flujo con Django. No implican que todo el frontend esté completo
-ni que las integraciones externas ya estén configuradas.
+Los diagramas distinguen entre los flujos actuales de Django GraphQL, el portal
+REST independiente y las funciones aún parciales o pendientes. No implican que
+todo el frontend esté completo ni que las integraciones externas estén
+configuradas para producción.
