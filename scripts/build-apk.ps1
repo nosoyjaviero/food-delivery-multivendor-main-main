@@ -118,6 +118,53 @@ function Find-Jdk17Home {
   return $null
 }
 
+function New-TemporaryBuildDrive {
+  param(
+    [Parameter(Mandatory = $true)]
+    [string]$Path
+  )
+
+  $substCommand = Get-Command subst.exe -ErrorAction SilentlyContinue
+  if (-not $substCommand) {
+    throw 'La ruta del proyecto es demasiado larga para CMake y no se encontro subst.exe. Mueve el repositorio a una carpeta corta, por ejemplo C:\Enatega, y vuelve a compilar.'
+  }
+
+  $usedDrives = @(
+    Get-PSDrive -PSProvider FileSystem | ForEach-Object { $_.Name }
+  )
+  foreach ($driveCode in 90..68) {
+    $letter = [char]$driveCode
+    if ($usedDrives -contains [string]$letter) {
+      continue
+    }
+
+    & $substCommand.Source "$letter`:" $Path
+    if ($LASTEXITCODE -eq 0) {
+      return [pscustomobject]@{
+        Drive = "$letter`:"
+        Root  = "$letter`:\"
+      }
+    }
+  }
+
+  throw 'No se pudo crear una unidad temporal para acortar la ruta del proyecto. Mueve el repositorio a una carpeta corta, por ejemplo C:\Enatega, y vuelve a compilar.'
+}
+
+function Remove-TemporaryBuildDrive {
+  param(
+    [Parameter(Mandatory = $true)]
+    [string]$Drive
+  )
+
+  $substCommand = Get-Command subst.exe -ErrorAction SilentlyContinue
+  if ($substCommand) {
+    & $substCommand.Source $Drive /d
+    if ($LASTEXITCODE -ne 0) {
+      Write-Warning "No se pudo quitar la unidad temporal $Drive. Puedes quitarla manualmente con: subst $Drive /d"
+    }
+  }
+}
+
 function Install-Jdk17 {
   $jdkHome = Find-Jdk17Home
   if ($jdkHome) {
@@ -400,23 +447,38 @@ $env:ANDROID_HOME = $sdkRoot
 $env:ANDROID_SDK_ROOT = $sdkRoot
 $env:CMAKE_BUILD_PARALLEL_LEVEL = '2'
 
-Push-Location $appDirectory
+$buildDirectory = $appDirectory
+$temporaryBuildDrive = $null
+if ($appDirectory.Length -gt 75) {
+  $temporaryBuildDrive = New-TemporaryBuildDrive -Path $root
+  $buildDirectory = Join-Path $temporaryBuildDrive.Root $appDirectories[$App]
+  Write-Host "Ruta larga detectada; compilando desde la unidad temporal $($temporaryBuildDrive.Drive)."
+}
+$buildExpoCommand = Join-Path $buildDirectory 'node_modules\.bin\expo.cmd'
+if (-not (Test-Path -LiteralPath $buildExpoCommand -PathType Leaf)) {
+  if ($temporaryBuildDrive) {
+    Remove-TemporaryBuildDrive -Drive $temporaryBuildDrive.Drive
+  }
+  Write-Error 'No se encontro Expo a traves de la ruta temporal de compilacion.'
+}
+
+Push-Location $buildDirectory
 try {
   Write-Host ''
   Write-Host 'Preparando el proyecto Android con Expo sin borrar personalizaciones nativas...'
-  & $expoCommand prebuild --platform android --no-install
+  & $buildExpoCommand prebuild --platform android --no-install
   if ($LASTEXITCODE -ne 0) {
     Write-Error "Expo prebuild termino con codigo $LASTEXITCODE. Revisa los plugins y los archivos de configuracion indicados por Expo."
     exit 1
   }
 
-  $gradleWrapper = Join-Path $appDirectory 'android\gradlew.bat'
+  $gradleWrapper = Join-Path $buildDirectory 'android\gradlew.bat'
   if (-not (Test-Path -LiteralPath $gradleWrapper)) {
     Write-Error 'Expo termino, pero no genero android\gradlew.bat.'
     exit 1
   }
 
-  Push-Location (Join-Path $appDirectory 'android')
+  Push-Location (Join-Path $buildDirectory 'android')
   try {
     Write-Host 'Compilando APK standalone de pruebas (release, sin EAS)...'
     $gradleArguments = @(
@@ -435,7 +497,7 @@ try {
     Pop-Location
   }
 
-  $apkDirectory = Join-Path $appDirectory 'android\app\build\outputs\apk\release'
+  $apkDirectory = Join-Path $buildDirectory 'android\app\build\outputs\apk\release'
   $apkPath = Join-Path $apkDirectory 'app-release.apk'
   if (-not (Test-Path -LiteralPath $apkPath -PathType Leaf)) {
     $apkPath = Join-Path $apkDirectory 'app-release-unsigned.apk'
@@ -484,4 +546,7 @@ try {
   Write-Host 'Si una app debe usar el backend local, configura su URL con la IP LAN de esta PC; 127.0.0.1 del telefono no es esta computadora.'
 } finally {
   Pop-Location
+  if ($temporaryBuildDrive) {
+    Remove-TemporaryBuildDrive -Drive $temporaryBuildDrive.Drive
+  }
 }

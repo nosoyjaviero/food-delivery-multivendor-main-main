@@ -138,6 +138,8 @@ Run `Iniciar-Enatega.bat` from the repository root:
 
 Local APK builds require Node.js LTS, JDK 17, Android SDK Platform 36, Build Tools 36.0.0, Platform Tools, valid app-specific `google-services.json`, and at least 12 GB free on the project drive. The launcher installs Node.js LTS and Eclipse Temurin JDK 17 with `winget` when missing, then options `B`, `C`, and `D` download Google's Android command-line tools and install the required SDK components and licenses. This requires an Internet connection and may show a Windows permission prompt. The launcher also checks the Expo config, package compatibility, Firebase package ID, APK signature, and Android package name before declaring success.
 
+On Windows, the APK builder temporarily maps long project paths to an unused drive letter while Gradle and CMake run, then removes that mapping. If no drive letter is available, move the repository to a short path such as `C:\Enatega` and retry.
+
 An Expo account/project ID is not required for local Gradle builds. For EAS cloud builds under a different account, configure `owner`, `slug`, `extra.eas.projectId`, and the matching `updates.url` for a project owned by that account. Do not remove or guess those IDs to fix a local build.
 
 The local APK is signed for testing and is not a Google Play release signature. A phone using the local backend must use the computer's LAN IP in its API URL; `127.0.0.1` on the phone refers to the phone itself.

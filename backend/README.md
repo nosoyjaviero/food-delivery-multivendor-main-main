@@ -3,10 +3,11 @@
 Este backend Django ofrece GraphQL para autenticación de desarrollo, el inicio
 multivendedor y el primer módulo del modo single-vendor: configuración pública,
 restaurantes, cuisines, tipos de tienda, zonas de reparto, categorías, productos,
-variaciones, ofertas y banners. En single-vendor también guarda el carrito de
-cada cliente, calcula el checkout y registra pedidos en efectivo para consultar
-el historial. Los pagos en línea, cupones, complementos de productos, horarios
-programados y la creación/gestión de tickets todavía requieren integración.
+variaciones, ofertas, banners y consultas de detalle/productos similares. En
+single-vendor también guarda el carrito de cada cliente, calcula el checkout y
+registra pedidos en efectivo para consultar el historial. Los pagos en línea,
+cupones, complementos de productos, horarios programados y la creación/gestión
+de tickets todavía requieren integración.
 
 ## Requisitos
 
@@ -61,6 +62,9 @@ texto plano.
 Para probar el login local de la web multivendedor, usa
 `demo-customer@enatega.com` con la contraseña `123123`. Es una cuenta de
 demostración creada solo en modo DEBUG; no la uses en producción.
+El modo del registro demo no limita a qué storefront puede entrar un cliente
+autenticado; la web determina si muestra el catálogo single-vendor o
+multivendedor.
 
 El registro web por email y contraseña guarda la contraseña con hash y crea la
 sesión del cliente. La configuración local omite la verificación de email y

@@ -356,7 +356,7 @@ if (-not (Test-Path -LiteralPath (Join-Path $backendDirectory 'start.bat'))) {
   throw 'No se encontro backend\start.bat.'
 }
 if (Test-LocalPort -PortNumber 8000) {
-  throw 'El puerto 8000 ya esta ocupado. Cierra primero el backend existente y vuelve a intentarlo.'
+  throw 'El puerto 8000 ya esta ocupado. Si es el backend local de Enatega, detenlo con Ctrl+C en su ventana y vuelve a iniciar el modo Internet; ese modo debe reiniciar Django con el host y CORS del tunel. No se cerraran procesos automaticamente.'
 }
 if (-not $BackendOnly -and (Test-LocalPort -PortNumber $Port)) {
   throw "El puerto $Port ya esta ocupado. Cierra primero la aplicacion local y vuelve a intentarlo."

@@ -159,18 +159,75 @@ class DealType(graphene.ObjectType):
     is_active = graphene.Boolean(name="isActive")
 
 
+class NutritionType(graphene.ObjectType):
+    name = graphene.String()
+    quantity = graphene.String()
+
+
+class AddonOptionType(graphene.ObjectType):
+    id = graphene.ID()
+    title = graphene.String()
+    description = graphene.String()
+    price = graphene.Float()
+    is_selected = graphene.Boolean(name="isSelected")
+
+
+class AddonType(graphene.ObjectType):
+    id = graphene.ID()
+    title = graphene.String()
+    description = graphene.String()
+    is_selected = graphene.Boolean(name="isSelected")
+    quantity_minimum = graphene.Int(name="quantityMinimum")
+    quantity_maximum = graphene.Int(name="quantityMaximum")
+    options = graphene.List(AddonOptionType)
+
+
 class ProductVariationType(graphene.ObjectType):
     id = graphene.ID()
     mongo_id = graphene.ID(name="_id")
     title = graphene.String()
     price = graphene.Float()
+    actual_unit_price = graphene.Float(name="actualUnitPrice")
+    discounted_unit_price = graphene.Float(name="discountedUnitPrice")
     discounted = graphene.Float()
     is_out_of_stock = graphene.Boolean(name="isOutOfStock")
+    cart_quantity = graphene.Int(name="cartQuantity")
+    is_selected = graphene.Boolean(name="isSelected")
     deal = graphene.Field(DealType)
+    addons = graphene.List(AddonType)
 
     @staticmethod
     def resolve_mongo_id(parent, _info):
         return getattr(parent, "id", None)
+
+    @staticmethod
+    def resolve_actual_unit_price(parent, _info):
+        return getattr(parent, "price", None)
+
+    @staticmethod
+    def resolve_discounted_unit_price(parent, _info):
+        deal = getattr(parent, "deal", None)
+        if not deal or not deal.is_active:
+            return None
+
+        price = Decimal(str(parent.price))
+        value = Decimal(str(deal.discount_value))
+        if deal.discount_type == ProductDeal.DiscountType.PERCENTAGE:
+            discounted = max(
+                Decimal("0"),
+                price * (Decimal("100") - value) / Decimal("100"),
+            )
+        else:
+            discounted = max(Decimal("0"), price - value)
+        return _amount(discounted)
+
+    @staticmethod
+    def resolve_is_selected(_parent, _info):
+        return False
+
+    @staticmethod
+    def resolve_addons(_parent, _info):
+        return []
 
     @staticmethod
     def resolve_deal(parent, _info):
@@ -185,12 +242,26 @@ class ProductType(graphene.ObjectType):
     description = graphene.String()
     image = graphene.String()
     category_id = graphene.ID(name="categoryId")
+    is_popular = graphene.Boolean(name="isPopular")
     is_out_of_stock = graphene.Boolean(name="isOutOfStock")
+    cart_quantity = graphene.Int(name="cartQuantity")
+    usage = graphene.String()
+    ingredients = graphene.String()
+    nutrition_detail = graphene.String(name="nutritionDetail")
+    nutritions = graphene.List(NutritionType)
     variations = graphene.List(ProductVariationType)
 
     @staticmethod
     def resolve_mongo_id(parent, _info):
         return getattr(parent, "id", None)
+
+    @staticmethod
+    def resolve_is_popular(_parent, _info):
+        return False
+
+    @staticmethod
+    def resolve_nutritions(_parent, _info):
+        return []
 
     @staticmethod
     def resolve_variations(parent, _info):
@@ -1427,11 +1498,6 @@ def _single_vendor_customer(info):
             "Customer authentication required",
             extensions={"code": "UNAUTHENTICATED"},
         )
-    if account.mode != DemoAccount.Mode.SINGLE:
-        raise GraphQLError(
-            "This operation is only available in single-vendor mode.",
-            extensions={"code": "FORBIDDEN"},
-        )
     return account
 
 
@@ -1877,6 +1943,17 @@ class CatalogQuery(graphene.ObjectType):
         limit=graphene.Int(default_value=24),
         search=graphene.String(),
     )
+    get_food_details = graphene.Field(
+        ProductType,
+        food_id=graphene.ID(required=True, name="foodId"),
+        category_id=graphene.ID(name="categoryId"),
+    )
+    get_similar_foods = graphene.Field(
+        SingleVendorCategoryItemsType,
+        food_id=graphene.ID(required=True, name="foodId"),
+        skip=graphene.Int(default_value=0),
+        limit=graphene.Int(default_value=5),
+    )
     fetch_category_details_by_store_id = graphene.List(
         CategoryType,
         store_id=graphene.ID(name="storeId"),
@@ -2204,6 +2281,72 @@ class CatalogQuery(graphene.ObjectType):
         )
 
     @staticmethod
+    def resolve_get_food_details(_root, _info, food_id, category_id=None):
+        try:
+            product_id = int(food_id)
+        except (TypeError, ValueError) as error:
+            raise GraphQLError(
+                "Food ID must be an integer.",
+                extensions={"code": "BAD_USER_INPUT"},
+            ) from error
+
+        product = _product_queryset().filter(
+            pk=product_id,
+            category__is_active=True,
+            category__restaurant__isnull=True,
+        ).first()
+        if product is None or (
+            category_id is not None and str(product.category_id) != str(category_id)
+        ):
+            return None
+        return product
+
+    @staticmethod
+    def resolve_get_similar_foods(_root, _info, food_id, skip=0, limit=5):
+        try:
+            product_id = int(food_id)
+        except (TypeError, ValueError) as error:
+            raise GraphQLError(
+                "Food ID must be an integer.",
+                extensions={"code": "BAD_USER_INPUT"},
+            ) from error
+
+        product = Product.objects.filter(
+            pk=product_id,
+            is_active=True,
+            category__is_active=True,
+            category__restaurant__isnull=True,
+        ).first()
+        if product is None:
+            return None
+
+        limit = max(1, min(limit or 5, 50))
+        offset = max(skip or 0, 0)
+        products = Product.objects.filter(
+            is_active=True,
+            category_id=product.category_id,
+            category__is_active=True,
+            category__restaurant__isnull=True,
+        ).exclude(pk=product.pk)
+        total_items = products.count()
+        items = list(
+            _product_queryset()
+            .filter(pk__in=products.values("pk"))
+            .order_by("sort_order", "title")[offset : offset + limit]
+        )
+        return SingleVendorCategoryItemsType(
+            category_id=str(product.category_id),
+            category_name=product.category.name,
+            items=items,
+            pagination=SingleVendorCategoryPaginationType(
+                current_page=offset // limit + 1,
+                total_pages=(total_items + limit - 1) // limit,
+                total_items=total_items,
+                has_more=offset + len(items) < total_items,
+            ),
+        )
+
+    @staticmethod
     def resolve_fetch_category_details_by_store_id(
         _root, _info, store_id=None, restaurant_id=None
     ):
@@ -2259,8 +2402,6 @@ class CatalogQuery(graphene.ObjectType):
     @staticmethod
     def resolve_get_users_past_orders(_root, info, limit=10, offset=0, page=1, **kwargs):
         account = _single_vendor_customer(info)
-        if account.mode != DemoAccount.Mode.SINGLE:
-            return []
         limit = max(1, min(limit or 10, 50))
         offset = max(0, offset or 0)
         if page and page > 1:
@@ -2276,8 +2417,6 @@ class CatalogQuery(graphene.ObjectType):
     @staticmethod
     def resolve_get_users_active_orders(_root, info, limit=10, page=1, **kwargs):
         account = _single_vendor_customer(info)
-        if account.mode != DemoAccount.Mode.SINGLE:
-            return []
         limit = max(1, min(limit or 10, 50))
         offset = (max(1, page or 1) - 1) * limit
         orders = SingleVendorOrder.objects.filter(

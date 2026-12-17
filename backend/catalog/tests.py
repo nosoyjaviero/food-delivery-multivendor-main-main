@@ -741,6 +741,107 @@ class SingleVendorCartCheckoutTests(GraphQLTestCase):
             0,
         )
 
+    def test_customer_mode_does_not_block_single_vendor_storefront(self):
+        self.account.mode = DemoAccount.Mode.MULTI
+        self.account.save(update_fields=["mode"])
+
+        response = self.query(
+            """
+            query {
+              getUserCart { success foods { foodId } }
+              calculateCheckout { success subtotal grandTotal }
+              getUsersPastOrders(limit: 10, page: 1) { orderId }
+              getUsersActiveOrders(limit: 10, page: 1) { orderId }
+            }
+            """,
+            headers=self.auth_headers,
+        )
+
+        self.assertResponseNoErrors(response)
+        data = response.json()["data"]
+        self.assertTrue(data["getUserCart"]["success"])
+        self.assertTrue(data["calculateCheckout"]["success"])
+        self.assertEqual(data["getUsersPastOrders"], [])
+        self.assertEqual(data["getUsersActiveOrders"], [])
+
+    def test_product_detail_and_similar_foods_match_single_vendor_documents(self):
+        similar_product = Product.objects.create(
+            category=self.category,
+            title="Veggie Burger",
+            slug="cart-veggie-burger",
+        )
+        ProductVariation.objects.create(
+            product=similar_product,
+            title="Regular",
+            price="8.00",
+        )
+
+        response = self.query(
+            """
+            query ProductDetails($foodId: ID!, $categoryId: ID) {
+              getFoodDetails(foodId: $foodId, categoryId: $categoryId) {
+                id title description image isPopular isOutOfStock cartQuantity
+                usage ingredients nutritionDetail categoryId
+                nutritions { name quantity }
+                variations {
+                  id title price isOutOfStock cartQuantity isSelected
+                  actualUnitPrice discountedUnitPrice
+                  deal { id discountType discountValue isActive }
+                  addons {
+                    id title description isSelected quantityMinimum quantityMaximum
+                    options { id title description price isSelected }
+                  }
+                }
+              }
+              getSimilarFoods(foodId: $foodId, skip: 0, limit: 5) {
+                items {
+                  id title description image categoryId isOutOfStock
+                  variations {
+                    id title price isOutOfStock
+                    deal { id discountType discountValue isActive }
+                  }
+                }
+                pagination { totalItems hasMore }
+              }
+            }
+            """,
+            variables={
+                "foodId": str(self.product.pk),
+                "categoryId": str(self.category.pk),
+            },
+        )
+
+        self.assertResponseNoErrors(response)
+        data = response.json()["data"]
+        self.assertEqual(data["getFoodDetails"]["id"], str(self.product.pk))
+        self.assertEqual(data["getFoodDetails"]["variations"][0]["price"], 9.5)
+        self.assertEqual(
+            data["getSimilarFoods"]["items"][0]["id"],
+            str(similar_product.pk),
+        )
+        self.assertEqual(
+            data["getSimilarFoods"]["pagination"]["totalItems"],
+            1,
+        )
+
+        wrong_category = Category.objects.create(
+            name="Drinks",
+            slug="cart-drinks",
+        )
+        mismatch = self.query(
+            """
+            query ProductByWrongCategory($foodId: ID!, $categoryId: ID) {
+              getFoodDetails(foodId: $foodId, categoryId: $categoryId) { id }
+            }
+            """,
+            variables={
+                "foodId": str(self.product.pk),
+                "categoryId": str(wrong_category.pk),
+            },
+        )
+        self.assertResponseNoErrors(mismatch)
+        self.assertIsNone(mismatch.json()["data"]["getFoodDetails"])
+
 
 class MultiVendorDiscoveryTests(GraphQLTestCase):
     GRAPHQL_URL = "/graphql"
