@@ -17,6 +17,7 @@ MEDIA_ROOT = Path(os.getenv("DJANGO_MEDIA_ROOT", str(BASE_DIR / "media")))
 
 DEBUG = os.getenv("DJANGO_DEBUG", "true").lower() == "true"
 DRIVER_REGISTRATION_TEST_MODE = DEBUG and os.getenv("DRIVER_REGISTRATION_TEST_MODE", "false").lower() == "true"
+RIDER_BANK_ENCRYPTION_KEY = os.getenv("RIDER_BANK_ENCRYPTION_KEY", "").strip()
 MAPS_MODE = os.getenv("MAPS_MODE", "public").strip().lower()
 if MAPS_MODE not in {"mock", "public"}:
     raise ImproperlyConfigured("MAPS_MODE must be either 'mock' or 'public'.")

@@ -494,6 +494,7 @@ class RiderProfile(models.Model):
     vehicle_type = models.CharField(max_length=16, choices=VehicleType.choices)
     is_available = models.BooleanField(default=False)
     platform_delivery_approved = models.BooleanField(default=False)
+    encrypted_bank_details = models.BinaryField(null=True, blank=True)
     latitude = models.DecimalField(
         max_digits=9, decimal_places=6, null=True, blank=True
     )

@@ -6,6 +6,12 @@ correspondientes están en las secciones 2 y 3 de
 flujos de administración; sus funciones exclusivas están en
 [03_exclusivos_monovendedor.md](./03_exclusivos_monovendedor.md).
 
+El panel superadministrador incluye `/general/taxi`, conectado al esquema
+GraphQL para administrar configuración, tarifas, lugares, tramos, taxistas,
+tipos de vehículo y solicitudes de alta de prueba. El flujo y sus límites están
+en [09_taxi.md](./09_taxi.md); no confundir este módulo con el CRUD general de
+pedidos y repartidores, que aún tiene operaciones pendientes.
+
 ## 1. Autenticación, sesión y permisos
 
 Rutas: `/authentication/*`, `/admin`.

@@ -85,7 +85,7 @@ const RootLayout = () => {
         options={{
           href: "/(tabs)/home/orders",
 
-          title: t("Home"),
+          title: t("Orders"),
           tabBarIcon: ({ color }) => (
             // <IconSymbol size={28} name="home" color={color} />
             <HomeIcon

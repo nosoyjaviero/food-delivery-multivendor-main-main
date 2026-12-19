@@ -473,6 +473,54 @@ class AdminScreensTests(GraphQLTestCase):
         response = self.query("{ staffsPaginated { data { _id } } }", headers=self.headers)
         self.assertEqual(response.json()["errors"][0]["extensions"]["code"], "NOT_IMPLEMENTED")
 
+    def test_admin_can_edit_and_delete_platform_rider_without_history(self):
+        account = DemoAccount.objects.create(
+            identifier="platform-rider@example.test", role=DemoAccount.Role.RIDER,
+            mode=DemoAccount.Mode.MULTI, password_hash=make_password("old-password"),
+            name="Rider", phone="+50600123456", email_is_verified=True,
+        )
+        RiderProfile.objects.create(account=account, vehicle_type="car", platform_delivery_approved=True)
+        rider_id = str(account.pk)
+        query = """query($id: String!) { rider(id: $id) { _id name phone } }"""
+        response = self.query(query, variables={"id": rider_id}, headers=self.headers)
+        self.assertResponseNoErrors(response)
+        self.assertEqual(response.json()["data"]["rider"]["phone"], "+50600123456")
+        mutation = """mutation($input: RiderInput!) {
+          editRider(riderInput: $input) { _id name username phone vehicleType zone { _id } }
+        }"""
+        values = {"input": {"_id": rider_id, "name": "New Name", "username": "new@example.test",
+                            "phone": "+50600123456", "vehicleType": "bicycle"}}
+        response = self.query(mutation, variables=values, headers=self.customer_headers)
+        self.assertEqual(response.json()["errors"][0]["extensions"]["code"], "FORBIDDEN")
+        response = self.query(mutation, variables=values, headers=self.headers)
+        self.assertResponseNoErrors(response)
+        account.refresh_from_db()
+        self.assertEqual(account.name, "New Name")
+        self.assertFalse(account.email_is_verified)
+        self.assertTrue(account.password_hash.startswith("pbkdf2_"))
+        self.assertEqual(account.rider_profile.vehicle_type, "bicycle")
+        delete = "mutation($id: String!) { deleteRider(id: $id) { _id } }"
+        response = self.query(delete, variables={"id": rider_id}, headers=self.headers)
+        self.assertResponseNoErrors(response)
+        self.assertFalse(DemoAccount.objects.filter(pk=rider_id).exists())
+
+    def test_admin_cannot_delete_rider_with_order_history(self):
+        account = DemoAccount.objects.create(
+            identifier="history-rider@example.test", role=DemoAccount.Role.RIDER,
+            mode=DemoAccount.Mode.MULTI, password_hash=make_password("test"), name="Rider",
+        )
+        profile = RiderProfile.objects.create(account=account, business=self.business, vehicle_type="car")
+        order = MultiVendorOrder.objects.create(
+            customer=self.customer, business=self.business, assigned_rider=profile,
+            order_id="RIDER-HISTORY", order_amount="100", delivery_charges="0",
+            order_date=timezone.now(), status="DELIVERED",
+        )
+        delete = "mutation($id: String!) { deleteRider(id: $id) { _id } }"
+        response = self.query(delete, variables={"id": str(account.pk)}, headers=self.headers)
+        self.assertEqual(response.json()["errors"][0]["extensions"]["code"], "RIDER_HAS_HISTORY")
+        order.refresh_from_db()
+        self.assertEqual(order.assigned_rider_id, profile.pk)
+
 
 class RiderRatesConfigurationTests(GraphQLTestCase):
     GRAPHQL_URL = "/graphql"

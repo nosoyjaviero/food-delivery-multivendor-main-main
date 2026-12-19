@@ -310,6 +310,7 @@ export const es = {
   "Update Schedule": "Actualizar Horario",
   "Select Time Slot": "Seleccionar Franja Horaria",
   Orders: "Pedidos",
+  "All bank fields are required": "Completa todos los datos bancarios",
   MON: "LUN",
   TUE: "MAR",
   WED: "MIÉ",

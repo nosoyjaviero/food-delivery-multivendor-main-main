@@ -18,6 +18,7 @@ pantallas/código donde corresponde. Las rutas que delimitan el alcance están e
 - [App móvil de repartidor](./06_app_repartidor.md)
 - [App móvil de tienda/vendedor](./07_app_tienda.md)
 - [MapLibre, geocodificación y rutas](./08_mapas_maplibre.md)
+- [Taxi: viajes, tarifas, conductores y administración](./09_taxi.md)
 
 ## Cómo leerlos
 
@@ -40,6 +41,7 @@ acciones, decisiones y finales. Mermaid no tiene un tipo nativo
 - Las flechas discontinuas en secuencias señalan una llamada pendiente.
 
 Los diagramas distinguen entre los flujos actuales de Django GraphQL, el portal
-REST independiente y las funciones aún parciales o pendientes. No implican que
-todo el frontend esté completo ni que las integraciones externas estén
-configuradas para producción.
+REST independiente y las funciones aún parciales o pendientes. Taxi incluye
+operación persistente con cobro en efectivo, pero no pagos online ni
+suscripciones en vivo. No implican que todo el frontend esté completo ni que
+las integraciones externas estén configuradas para producción.

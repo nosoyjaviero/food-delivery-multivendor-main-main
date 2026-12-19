@@ -24,7 +24,7 @@ import {
   VEHICLE_TYPE,
 } from '@/lib/utils/constants';
 import { onErrorMessageMatcher } from '@/lib/utils/methods/error';
-import { RiderSchema } from '@/lib/utils/schema/rider';
+import { EditRiderSchema, RiderSchema } from '@/lib/utils/schema/rider';
 
 //Toast
 import useToast from '@/lib/hooks/useToast';
@@ -55,7 +55,7 @@ export default function RiderAddForm({
       ? VEHICLE_TYPE.find((vt) => vt?.code === rider?.vehicleType) || null
       : null,
     confirmPassword: '',
-    phone: rider ? +rider.phone : null,
+    phone: rider ? rider.phone : null,
     zone: rider?.zone
       ? { label: rider.zone.title, code: rider.zone._id }
       : null,
@@ -144,7 +144,7 @@ export default function RiderAddForm({
             <div>
               <Formik
                 initialValues={initialValues}
-                validationSchema={RiderSchema}
+                validationSchema={rider ? EditRiderSchema : RiderSchema}
                 onSubmit={handleSubmit}
                 enableReinitialize
                 validateOnChange={false} // Disable validation on change

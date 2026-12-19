@@ -49,6 +49,9 @@ from catalog.schema import (
     ToggleFavoriteFoodSingleVendor,
     ToggleRiderAvailability,
     UpdateRiderLocation,
+    SaveRiderBankDetails,
+    EditRider,
+    DeleteRider,
     _require_admin,
 )
 from taxi.schema import (
@@ -1817,6 +1820,9 @@ class Mutation(graphene.ObjectType):
     restaurant_login = RestaurantLogin.Field()
     rider_login = RiderLogin.Field()
     update_rider_location = UpdateRiderLocation.Field()
+    save_rider_bank_details = SaveRiderBankDetails.Field()
+    edit_rider = EditRider.Field()
+    delete_rider = DeleteRider.Field()
     toggle_availablity = ToggleRiderAvailability.Field()
     email_exist = EmailExist.Field()
     phone_exist = PhoneExist.Field()

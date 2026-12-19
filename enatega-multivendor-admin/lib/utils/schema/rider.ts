@@ -32,3 +32,12 @@ export const RiderSchema = Yup.object().shape({
     })
     .required('Required'),
 });
+
+export const EditRiderSchema = RiderSchema.shape({
+  password: Yup.string().min(8, 'At least 8 characters').notRequired(),
+  confirmPassword: Yup.string().oneOf([Yup.ref('password'), ''], 'Password must match').notRequired(),
+  zone: Yup.object().shape({
+    label: Yup.string().required('Required'),
+    code: Yup.string().required('Required'),
+  }).nullable().notRequired(),
+});

@@ -47,7 +47,7 @@ export default function TaxiScreen() {
         {overview && (
           <TabView
             panelContainerClassName="px-0 pb-8 dark:bg-transparent"
-            className="dark:text-white"
+            className="taxi-admin-tabs dark:text-white"
           >
             <TabPanel header={t('tabs.fares')}>
               <TaxiFaresTab overview={overview} />

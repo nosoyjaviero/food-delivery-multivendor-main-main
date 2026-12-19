@@ -457,6 +457,7 @@ function Set-FrontendEnvironment {
   }
 
   $env:EXPO_PUBLIC_GRAPHQL_URL = $graphqlUrl
+  $env:EXPO_PUBLIC_LOCAL_RIDER_BANK_API = if ($Module -eq 'enatega-multivendor-rider') { 'true' } else { '' }
   $env:EXPO_PUBLIC_WS_GRAPHQL_URL = $websocketUrl
   $env:EXPO_PUBLIC_SERVER_URL = $baseUrl
   $env:EXPO_PUBLIC_REST_URL = $baseUrl

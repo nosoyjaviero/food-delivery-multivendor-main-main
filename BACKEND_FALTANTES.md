@@ -1,6 +1,6 @@
 # Auditoría de lo que falta en el backend
 
-Actualizado el 17 de diciembre de 2026 contra el código de `backend/` y los
+Actualizado el 19 de diciembre de 2026 contra el código de `backend/` y los
 flujos web y del portal de `Iniciar-Enatega.bat`.
 
 ## Resumen
@@ -8,22 +8,27 @@ flujos web y del portal de `Iniciar-Enatega.bat`.
 El backend Django actual es un MVP con autenticación local, direcciones y
 favoritos de cliente, checkout COD persistente monovendedor/multivendedor y un
 portal independiente de negocios con API REST para productos, ofertas, pedidos
-y repartidores. También expone tipo de cambio de Hacienda, conversión inicial
-del catálogo a CRC, rutas/geocodificación y notificaciones push operativas para
-la app móvil de negocio. **No es todavía el backend completo de Enatega**:
-pagos en línea, cupones, complementos, suscripciones en vivo, ubicación
-continua y gran parte de los formularios del panel administrativo aún requieren
-integración.
+y repartidores. Además, incluye un módulo persistente de taxi con cotización,
+despacho secuencial a conductores, ciclo de viaje y configuración desde el
+panel administrativo. También expone tipo de cambio de Hacienda, conversión
+inicial del catálogo a CRC, rutas/geocodificación y notificaciones push
+operativas para la app móvil de negocio. **No es todavía el backend completo de Enatega**:
+pagos en línea, cupones, complementos, suscripciones en vivo, seguimiento y ETA
+de pedidos de reparto integrados entre todos los clientes, y gran parte de los
+formularios del panel administrativo aún requieren integración.
 
 Los flujos paso a paso por módulo, incluyendo los que aún no tienen API, están
-en [diagramas/](./diagramas/README.md).
+en [diagramas/](./diagramas/README.md), incluido el módulo Taxi en
+[09_taxi.md](./diagramas/09_taxi.md).
+
 El recorrido desde el formulario del panel hasta categorías y productos está
 en [RECORRIDO_NEGOCIO_PRODUCTOS.me](./RECORRIDO_NEGOCIO_PRODUCTOS.me).
 
 La API local está en `/graphql` y `/graphql/`. Las funciones del portal están en
 `/api/portal/`; mapas en `/api/maps/`; tipo de cambio en `/api/exchange-rate`.
-Aún no hay servidor GraphQL de suscripciones, endpoint de archivos ni webhook
-de pagos.
+El editor visual tiene endpoints `/api/visual-editor/`. Aún no hay servidor
+GraphQL de suscripciones ni webhook de pagos; los viajes de taxi requieren
+efectivo y rechazan pagos online.
 
 El portal se inicia desde la opción `K` de `Iniciar-Enatega.bat`:
 `http://localhost:3004` en local, o mediante el enlace temporal de Cloudflare.
@@ -166,6 +171,38 @@ en zonas rurales; los pedidos antiguos con texto `latitud, longitud` no se
 reparan automáticamente. Los servicios públicos no tienen SLA; las teselas se
 solicitan directamente al proveedor. La simulación no persiste despacho.
 
+### Taxi: viajes, tarifas y conductores
+
+El módulo `backend/taxi/` forma parte del esquema GraphQL de Django y persiste
+configuración, lugares, tarifas por dirección, tramos dibujados, tipos de
+vehículo, perfiles de taxista, solicitudes y viajes. `taxiQuote` calcula la
+tarifa en el servidor; `requestTaxi` vuelve a calcularla antes de crear el
+viaje. La tarifa usa, en este orden, un tramo configurado que cubra ambos
+puntos, una tarifa entre lugares activos, el monto base si corresponde al radio
+base o una tarifa larga marcada como estimada. Los tramos y sus corredores se
+dibujan manualmente en el panel; no son rutas viales calculadas por un proveedor
+ni una ETA por carretera.
+
+El despacho busca taxistas activos/disponibles con ubicación reciente, asientos
+suficientes y preferencias compatibles de vehículo, accesibilidad y viaje
+compartido/privado. La app rider reutiliza `updateRiderLocation` y publica GPS
+durante un viaje activo en primer plano; el cliente y el taxista consultan el
+estado mediante polling GraphQL, sin suscripciones WebSocket ni seguimiento
+garantizado en segundo plano. El despacho envía ofertas secuenciales por
+cercanía con vencimiento y permite rechazar o expirar para ofrecer al siguiente.
+Los estados de viaje persisten; el conductor puede aceptar, marcar llegada,
+confirmar recogida con PIN y finalizar. La recogida reserva asientos y la
+finalización/cancelación los libera. El pago es en efectivo, sin liquidación
+electrónica ni confirmación de cobro.
+
+El panel administrativo expone `/general/taxi` para configuración, centro de
+tarifa base, lugares, tarifas, tramos, taxistas y tipos de vehículo. Las
+solicitudes se revisan con `driverApplications` y `reviewDriverApplication`.
+El registro `submitDriverApplication` está deliberadamente limitado a pruebas:
+requiere `DRIVER_REGISTRATION_TEST_MODE=true`, `DJANGO_DEBUG=true` y documentos
+ficticios JPG/PNG; no es un onboarding de producción ni debe recibir documentos
+reales.
+
 ## Trabajo pendiente
 
 | Prioridad | Área | Qué falta en Django | Operaciones que ya pide el frontend |
@@ -178,15 +215,16 @@ solicitan directamente al proveedor. La simulación no persiste despacho.
 | P0 | Moneda CRC/USD | **CRC base, endpoint de Hacienda con caché/fallback, tasa por pedido y comando de conversión única implementados.** El portal web y móvil de negocio permiten alternar la presentación CRC/USD. Faltan selector en las otras apps/paneles, cotizaciones completas en USD y pagos en línea; no se confirma un cobro por cambiar la presentación. | `GET /api/exchange-rate`, configuración del portal, checkout y futuros pagos. |
 | P1 | Administración de tiendas | El portal registra negocios y cada cuenta administra su perfil/tienda; faltan CRUD de personal, gestión central de todos los vendedores/tiendas y permisos completos del panel administrativo. | `CreateVendor`, `EditVendor`, `DeleteVendor`, `CreateRestaurant`, `EditRestaurant`, `CreateStaff`, `GetVendor`, `RestaurantByOwner`, `UsersPaginated`, `StaffsPaginated`. |
 | P1 | Administración de catálogo | El portal implementa CRUD de productos, una variación/precio principal y ofertas de producto para el negocio autenticado. Faltan subcategorías, opciones, complementos, múltiples variaciones desde la interfaz y las mutaciones administrativas generales. | `CreateFood`, `EditFood`, `DeleteFood`, `CreateCategory`, `EditCategory`, `DeleteCategory`, `CreateOptions`, `CreateAddons`, `CreatePriceForProduct`, `UpdateFoodOutOfStock`. |
-| P1 | Operación de pedidos y repartidores | El portal persiste perfiles de repartidores y asignaciones; aplica transiciones de estado y asignación automática por zona/ETA/distancia. Faltan ubicación en vivo, ETA por ruta, aceptación/rechazo y panel administrativo global. | `GetActiveOrders`, `allOrdersPaginated`, `ordersByRestId`, `UpdateStatus`, `AssignRider`, `OrderFilterOptions`, `RidersByZone`. |
+| P1 | Operación de pedidos y repartidores | El portal persiste perfiles de repartidores y asignaciones; la app rider puede publicar su GPS durante una entrega activa. Falta integrar estado/ubicación de forma consistente entre clientes, ETA por ruta, aceptación/rechazo desde la app y panel administrativo global. | `GetActiveOrders`, `allOrdersPaginated`, `ordersByRestId`, `UpdateStatus`, `AssignRider`, `OrderFilterOptions`, `RidersByZone`. |
 | P1 | Mapas y geocodificación | **Config, búsqueda, geocodificación inversa, rutas y nombres de vías disponibles; dirección escrita y pin visible en mapas.** No hay geocodificación perfecta en zonas rurales, ruta/ETA viva ni asignación basada en carretera para todos los flujos. El mock es solo de pruebas; la simulación no persiste despacho. Para producción se requiere proveedor con SLA y CORS de los orígenes reales. | Mapas de ubicación, dirección, zonas, despacho y seguimiento en web y apps. |
 | P1 | Actualizaciones en vivo | WebSockets y autenticación de suscripciones para pedidos, despacho, ubicación del repartidor y mensajes. El endpoint actual usa `GraphQLView` HTTP y no implementa ninguna suscripción. | `SubscriptionOrder`, `SubscriptionDispatcher`, `SubscriptionOrderTracking`, `RiderUpdated`, `SubscriptionRiderLocation`. |
+| P1 | Taxi: producción y operación en vivo | **Viajes y despacho persistentes, tarifas administrables y estados de conductor implementados.** La app rider publica GPS durante un viaje activo en primer plano; cliente y taxista refrescan por polling, sin WebSockets ni seguimiento garantizado en segundo plano. Falta cobro electrónico y liquidación. Las tarifas por tramos usan geometría dibujada manualmente y los conductores se ordenan por distancia directa, no por ETA/ruta vial. El registro de conductores es solo de prueba. | `taxiQuote`, `requestTaxi`, `taxiTrip`, `taxiDriverState`, `saveTaxiConfiguration`, `saveTaxiRoadSegment`, `submitDriverApplication`, `reviewDriverApplication`. |
 | P1 | Cupones y promociones | El portal permite CRUD de ofertas/descuentos de producto. Faltan cupones y sus reglas de elegibilidad/uso, además del CRUD de banners. | `CreateCoupon`, `editCoupon`, `DeleteCoupon`, `createRestaurantCoupon`, `CreateFoodDeal`, `UpdateFoodDeal`, `CreateBanner`, `editBanner`, `DeleteBanner`. |
 | P1 | Zonas y configuración | El portal configura la zona del negocio, tarifas, mínimo de compra, tiempo estimado y disponibilidad. Falta CRUD global de zonas, horarios y configuración avanzada del panel. | `CreateZone`, `EditZone`, `DeleteZone`, `UpdateTimings`, `updateDeliveryBoundsAndLocation`, `UpdateDeliveryOptions`, `SAVE_APP_CONFIGURATION`, `SAVE_CURRENCY_CONFIGURATION`. |
 | P2 | Finanzas | Cálculo y liquidación de comisiones; libro contable; billeteras; historial y solicitudes de retiro con aprobación y trazabilidad. | `GetEarning`, `TransactionHistory`, `WithdrawRequests`, `CreateWithdrawRequest`, `UpdateWithdrawRequest`, `UpdateCommission`. |
 | P2 | Opiniones y soporte | Guardar reseñas/calificaciones; tickets y mensajes persistentes; permisos por cliente/tienda/administrador; chat en tiempo real. | `GetReviewsByRestaurant`, `ReviewOrder`, `CreateSupportTicket`, `GetSingleSupportTicket`, `GetTicketMessages`, `CreateMessage`, `SendChatMessage`. |
 | P2 | Funciones adicionales | **Push Expo de eventos para negocios implementado de forma básica** (nuevo pedido, estado/pago, asignación, producto/oferta), sin cola durable ni garantías de entrega. Push general a clientes, email/SMS, referidos, créditos, membresías/suscripciones, propinas, auditoría y reportes/dashboards reales siguen pendientes. | `SendNotificationUser`, `GetMyReferralCode`, `GetAllUserCredits`, `GiveUserCredits`, `GetAllSubscriptionPlans`, `CreateSubscription`, `CreateTipping`, `AuditLogs`, consultas `GetDashboard*`. |
-| P2 | Archivos e imágenes | Subida segura, almacenamiento y entrega de imágenes; límites, tipos permitidos y autorización. Los modelos actuales guardan URLs, pero no hay endpoint de subida. | `UploadImageToS3` y formularios de carga del panel. |
+| P2 | Archivos e imágenes | El editor visual ya cuenta con carga de imágenes autenticada, validación de formato/tamaño y almacenamiento. Falta integrar cargas seguras al CRUD general del catálogo y a los formularios tradicionales. | `UploadImageToS3` y formularios de carga del panel. |
 
 Las operaciones citadas son nombres encontrados en las consultas/mutaciones de
 los clientes. Que el cliente tenga una operación no implica que Django la
@@ -205,11 +243,12 @@ convertidos enviados por el navegador como fuente de verdad.
 
 ## Datos que hay que modelar para completar el flujo
 
-Como mínimo, además de ampliar los modelos de catálogo existentes, hacen falta
-entidades persistentes para carritos completos, pagos,
-cupones/usos, reseñas, asignaciones y ubicación de repartidor,
-personal/permisos, tickets/mensajes y movimientos financieros. Las direcciones
-de clientes ya tienen persistencia; referidos, créditos y suscripciones se
+Además de ampliar los modelos de catálogo existentes, falta completar la
+persistencia y reglas de carritos, pagos, cupones/usos, reseñas, ubicación
+continua de repartidores, personal/permisos, tickets/mensajes y movimientos
+financieros. El portal ya persiste algunas asignaciones de reparto; taxi ya
+persiste viajes, ofertas y preferencias de conductores. Las direcciones de
+clientes también tienen persistencia; referidos, créditos y suscripciones se
 pueden añadir después del flujo principal.
 
 Los importes, descuentos, comisiones, permisos y cambios de estado deben

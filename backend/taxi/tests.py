@@ -5,6 +5,7 @@ from decimal import Decimal
 from django.contrib.auth.hashers import make_password
 from django.core import signing
 from django.test import TestCase
+from django.test import override_settings
 from django.utils import timezone
 
 from accounts.models import DemoAccount
@@ -96,6 +97,40 @@ class TaxiTestCase(TestCase):
             "mutation($t: ID!, $a: Boolean!) { taxiRespondOffer(tripId: $t, accept: $a) { seatsFree activeTrips { id status } } }",
             {"t": trip_id, "a": accept}, driver_account,
         )
+
+
+@override_settings(RIDER_BANK_ENCRYPTION_KEY="MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA=")
+class RiderBankDetailsTests(TaxiTestCase):
+    MUTATION = """mutation($input: RiderBankDetailsInput!) {
+      saveRiderBankDetails(input: $input) { bankName accountNumber accountCode }
+    }"""
+    QUERY = "{ riderBankDetails { bankName accountName accountNumber accountCode } }"
+
+    def test_details_are_encrypted_and_visible_only_to_owner(self):
+        rider = self.taxi("bank@example.test", CENTRO)
+        other = self.taxi("other-bank@example.test", CENTRO)
+        details = {"bankName": "Banco", "accountName": "Titular",
+                   "accountNumber": "00123456789012345678", "accountCode": "CR000001"}
+        response = self.gql(self.MUTATION, {"input": details}, rider)
+        self.assertEqual(response["data"]["saveRiderBankDetails"]["accountNumber"], details["accountNumber"])
+        rider.rider_profile.refresh_from_db()
+        self.assertNotIn(details["accountNumber"].encode(), bytes(rider.rider_profile.encrypted_bank_details))
+        self.assertEqual(self.gql(self.QUERY, account=rider)["data"]["riderBankDetails"], details)
+        self.assertIsNone(self.gql(self.QUERY, account=other)["data"]["riderBankDetails"])
+        self.assertIn("errors", self.gql(self.QUERY, account=self.customer))
+        self.assertIn("errors", self.gql(self.MUTATION, {"input": details}, self.admin))
+
+    def test_missing_key_and_invalid_input_are_rejected(self):
+        rider = self.taxi("bank-invalid@example.test", CENTRO)
+        details = {"bankName": "Banco", "accountName": "Titular",
+                   "accountNumber": "001", "accountCode": "CR001"}
+        with override_settings(RIDER_BANK_ENCRYPTION_KEY=""):
+            result = self.gql(self.MUTATION, {"input": details}, rider)
+            self.assertEqual(result["errors"][0]["extensions"]["code"], "BANK_ENCRYPTION_NOT_CONFIGURED")
+        details["accountName"] = " "
+        self.assertIn("errors", self.gql(self.MUTATION, {"input": details}, rider))
+        rider.rider_profile.refresh_from_db()
+        self.assertIsNone(rider.rider_profile.encrypted_bank_details)
 
 
 class TaxiPreferencesTests(TaxiTestCase):

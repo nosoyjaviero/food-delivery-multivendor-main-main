@@ -151,6 +151,14 @@ export default function RidersMain({
               });
               setDeleteId('');
             },
+            onError: (error) => {
+              showToast({
+                type: 'error',
+                title: t('Error'),
+                message: error.message,
+                duration: 5000,
+              });
+            },
           });
         }}
         message={t('Are you sure you want to delete this item?')}

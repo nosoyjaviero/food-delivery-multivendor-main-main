@@ -272,6 +272,7 @@ goto launch
 :rider_web
 set "APP_DIR=enatega-multivendor-rider"
 set "APP_NAME=App de repartidor en navegador"
+set "EXPO_PUBLIC_LOCAL_RIDER_BANK_API=true"
 set "EXPO_PUBLIC_GRAPHQL_URL=http://127.0.0.1:8000/graphql"
 set "EXPO_PUBLIC_WS_GRAPHQL_URL=ws://127.0.0.1:8000/graphql"
 set "APP_PORT=8084"
@@ -286,6 +287,7 @@ goto launch
 :rider_browser_web
 set "APP_DIR=enatega-multivendor-rider"
 set "APP_NAME=Web de repartidor (React)"
+set "EXPO_PUBLIC_LOCAL_RIDER_BANK_API=true"
 set "EXPO_PUBLIC_GRAPHQL_URL=http://127.0.0.1:8000/graphql"
 set "EXPO_PUBLIC_WS_GRAPHQL_URL=ws://127.0.0.1:8000/graphql"
 set "APP_PORT=8089"

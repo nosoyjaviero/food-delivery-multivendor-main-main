@@ -285,6 +285,7 @@ export const en = {
   "Update Schedule": "Update Schedule",
   "Select Time Slot": "Select Time Slot",
   Orders: "Orders",
+  "All bank fields are required": "Complete all bank details",
   MON: "MON",
   TUE: "TUE",
   WED: "WED",

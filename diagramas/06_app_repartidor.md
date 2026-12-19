@@ -2,11 +2,16 @@
 
 Las rutas de Expo Router están en [RUTAS_Y_MODULOS.md](../RUTAS_Y_MODULOS.md).
 La app tiene inicio de sesión, ubicación, pedidos, chat, perfil, horario,
-vehículo, ganancias y billetera. El backend local autentica cuentas demo de
-repartidor, pero no ofrece pedidos, asignación, ubicación en vivo ni liquidación.
-El mapa compartido puede mostrar la dirección escrita del cliente y los nombres
-de vías que entregue el proveedor; esto no significa que la app rider tenga ya
-un pedido asignado o tracking conectado al backend.
+vehículo, ganancias y billetera. Para reparto tradicional, el backend local
+autentica cuentas demo y el portal REST administra pedidos/asignaciones, pero
+la lista de pedidos de esta app aún no está conectada a ese flujo.
+
+El módulo Taxi sí incluye operaciones GraphQL persistentes para taxistas
+registrados: ofertas, viajes activos, preferencias y asientos. Consulta el
+[diagrama del módulo Taxi](./09_taxi.md). Sus consultas usan polling, no
+WebSockets. El mapa compartido puede mostrar la dirección escrita y nombres de
+vías disponibles, pero el despacho de taxi ordena conductores por distancia
+directa y no calcula ETA por carretera.
 
 ## Flujo operativo
 
@@ -55,9 +60,10 @@ flowchart TD
 
 Ganancias, retiros, datos bancarios, horario, tipo de vehículo, idioma y ayuda
 requieren consultas/mutaciones persistentes y autorización por repartidor. En
-el backend local son pendientes aunque las pantallas móviles existan.
-La asignación automática que funciona actualmente pertenece al portal de
-negocios REST; no alimenta todavía la lista de pedidos de esta app rider.
+el flujo tradicional de reparto aún son pendientes aunque las pantallas
+móviles existan. La asignación automática del portal REST no alimenta todavía
+la lista tradicional de pedidos de esta app. Las ganancias de taxi son una
+suma de viajes completados en efectivo, no una billetera ni un retiro.
 
 ## Selección simulada de candidatos
 

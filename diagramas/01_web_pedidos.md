@@ -7,6 +7,9 @@ Estado: lectura de catálogo **parcial**; ofertas y descubrimiento monovendedor
 se consultan, pero los datos reales dependen de la carga del catálogo.
 El menú inicia el mismo frontend en procesos separados: opción 1 en puerto 3000
 con modo multivendedor y opción I en puerto 3003 con modo monovendedor.
+La ruta Taxi `/taxi` está disponible solo en modo multivendedor y es un flujo
+separado del checkout de comida; su cotización, solicitud y seguimiento están
+en [09_taxi.md](./09_taxi.md).
 
 ### Secuencia
 

@@ -6,7 +6,7 @@ export interface IRiderForm {
   password: string;
   confirmPassword: string;
   zone: IDropdownSelectItem | null;
-  phone: number | null;
+  phone: string | null;
   vehicleType: IDropdownSelectItem | null;
 }
 

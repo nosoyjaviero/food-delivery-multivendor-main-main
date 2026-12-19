@@ -4,7 +4,11 @@ from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 
 import graphene
 from django.conf import settings
+from django.contrib.auth.hashers import make_password
 from django.core import signing
+from django.core.exceptions import ValidationError
+from django.core.validators import validate_email
+from django.db import IntegrityError
 from django.db import transaction
 from django.db.models import Count, Exists, OuterRef, Prefetch, Q
 from django.utils import timezone
@@ -13,6 +17,7 @@ from graphql import GraphQLError
 
 from accounts.models import DemoAccount
 from .services.delivery_pricing import delivery_rate
+from .services.rider_bank import decrypt_details, encrypt_details
 from .models import (
     Banner,
     BusinessProfile,
@@ -2191,7 +2196,8 @@ def _admin_riders():
         assigned_rider_id=OuterRef("pk"), status__in=_ACTIVE_ORDER_STATUSES,
     )
     return RiderProfile.objects.filter(
-        business__mode=BusinessProfile.Mode.MULTI,
+        Q(business__mode=BusinessProfile.Mode.MULTI) |
+        Q(business__isnull=True, account__mode=DemoAccount.Mode.MULTI),
     ).select_related("account", "zone").annotate(
         has_active_assignment=Exists(active_assignments),
     ).order_by("account__name", "pk")
@@ -2357,6 +2363,111 @@ def _rider_self_payload(profile):
     }
 
 
+class RiderInput(graphene.InputObjectType):
+    id = graphene.ID(required=True, name="_id")
+    name = graphene.String(required=True)
+    username = graphene.String(required=True)
+    phone = graphene.String(required=True)
+    zone = graphene.ID()
+    vehicle_type = graphene.String(required=True, name="vehicleType")
+    available = graphene.Boolean()
+    password = graphene.String()
+
+
+def _admin_rider(info, account_id):
+    _require_admin(info)
+    try:
+        profile = _admin_riders().filter(account_id=account_id).first()
+    except (ValidationError, ValueError):
+        profile = None
+    if profile is None:
+        raise GraphQLError("Repartidor no encontrado.", extensions={"code": "NOT_FOUND"})
+    return profile
+
+
+class EditRider(graphene.Mutation):
+    class Arguments:
+        rider_input = RiderInput(required=True, name="riderInput")
+
+    Output = OrderRiderStubType
+
+    @staticmethod
+    def mutate(_root, info, rider_input):
+        profile = _admin_rider(info, rider_input.id)
+        name, identifier, phone = (rider_input.name.strip(), rider_input.username.strip().lower(),
+                                   rider_input.phone.strip())
+        if not name or len(name) > 120 or len(phone) > 32 or not phone:
+            raise GraphQLError("Nombre o teléfono inválido.", extensions={"code": "BAD_USER_INPUT"})
+        try:
+            validate_email(identifier)
+        except ValidationError:
+            raise GraphQLError("Ingresa un correo válido.", extensions={"code": "BAD_USER_INPUT"}) from None
+        if rider_input.vehicle_type not in RiderProfile.VehicleType.values:
+            raise GraphQLError("Vehículo inválido.", extensions={"code": "BAD_USER_INPUT"})
+        zone = None
+        if rider_input.zone:
+            try:
+                zone = DeliveryZone.objects.filter(pk=rider_input.zone).first()
+            except (ValidationError, ValueError):
+                pass
+            if zone is None:
+                raise GraphQLError("Zona no encontrada.", extensions={"code": "BAD_USER_INPUT"})
+        password = rider_input.password or ""
+        if password and not 8 <= len(password) <= 128:
+            raise GraphQLError("La contraseña debe tener entre 8 y 128 caracteres.", extensions={"code": "BAD_USER_INPUT"})
+        try:
+            with transaction.atomic():
+                account = DemoAccount.objects.select_for_update().get(pk=profile.account_id)
+                profile = RiderProfile.objects.select_for_update().get(pk=profile.pk)
+                if account.identifier != identifier:
+                    account.email_is_verified = False
+                if account.phone != phone:
+                    account.phone_is_verified = False
+                account.name, account.identifier, account.phone = name, identifier, phone
+                if password:
+                    account.password_hash = make_password(password)
+                account.save()
+                profile.vehicle_type, profile.zone = rider_input.vehicle_type, zone
+                profile.save(update_fields=["vehicle_type", "zone", "updated_at"])
+        except IntegrityError:
+            raise GraphQLError("Ya existe una cuenta con ese correo.", extensions={"code": "BAD_USER_INPUT"}) from None
+        return _rider_self_payload(profile)
+
+
+class DeleteRider(graphene.Mutation):
+    class Arguments:
+        id = graphene.String(required=True)
+
+    Output = OrderRiderStubType
+
+    @staticmethod
+    def mutate(_root, info, id):
+        profile = _admin_rider(info, id)
+        from taxi.models import DriverApplication, TaxiOffer, TaxiTrip
+        with transaction.atomic():
+            account = DemoAccount.objects.select_for_update().get(pk=profile.account_id)
+            profile = RiderProfile.objects.select_for_update().get(pk=profile.pk)
+            if (
+                MultiVendorOrder.objects.filter(assigned_rider=profile).exists()
+                or SingleVendorOrder.objects.filter(assigned_rider=profile).exists()
+                or DriverApplication.objects.filter(account=account).exists()
+                or TaxiTrip.objects.filter(driver__rider=profile).exists()
+                or TaxiOffer.objects.filter(driver__rider=profile).exists()
+                or MultiVendorOrder.objects.filter(customer=account).exists()
+                or SingleVendorOrder.objects.filter(customer=account).exists()
+                or TaxiTrip.objects.filter(customer=account).exists()
+                or BusinessProfile.objects.filter(owner=account).exists()
+                or DriverApplication.objects.filter(reviewed_by=account).exists()
+            ):
+                raise GraphQLError(
+                    "No se puede eliminar: el repartidor tiene pedidos, viajes o solicitudes asociados.",
+                    extensions={"code": "RIDER_HAS_HISTORY"},
+                )
+            account_id = str(account.pk)
+            account.delete()
+        return {"id": account_id}
+
+
 def _rider_coordinate(value, label, limit):
     try:
         number = Decimal(str(value).strip())
@@ -2415,7 +2526,39 @@ class ToggleRiderAvailability(graphene.Mutation):
         profile.updated_at = locked.updated_at
         return _rider_self_payload(profile)
 
+
+class RiderBankDetailsInput(graphene.InputObjectType):
+    bank_name = graphene.String(required=True, name="bankName")
+    account_name = graphene.String(required=True, name="accountName")
+    account_number = graphene.String(required=True, name="accountNumber")
+    account_code = graphene.String(required=True, name="accountCode")
+
+
+class SaveRiderBankDetails(graphene.Mutation):
+    class Arguments:
+        input = RiderBankDetailsInput(required=True)
+
+    Output = BusinessDetailsType
+
+    @staticmethod
+    def mutate(_root, info, input):
+        profile = _authenticated_rider(info)
+        details = {}
+        for key in ("bank_name", "account_name", "account_number", "account_code"):
+            value = getattr(input, key).strip()
+            if not value or len(value) > 120 or any(ord(char) < 32 for char in value):
+                raise GraphQLError(
+                    "Completa todos los datos bancarios con un máximo de 120 caracteres.",
+                    extensions={"code": "BAD_USER_INPUT"},
+                )
+            details[key] = value
+        profile.encrypted_bank_details = encrypt_details(profile, details)
+        profile.save(update_fields=["encrypted_bank_details", "updated_at"])
+        return details
+
+
 class CatalogQuery(graphene.ObjectType):
+    rider_bank_details = graphene.Field(BusinessDetailsType, name="riderBankDetails")
     single_vendor_discovery = graphene.Field(
         SingleVendorDiscoveryType,
         preview_limit=graphene.Int(name="previewLimit"),
@@ -3290,10 +3433,18 @@ class CatalogQuery(graphene.ObjectType):
 
     @staticmethod
     def resolve_rider(_root, info, id):
+        from accounts.schema import _account_from_request
+        account = _account_from_request(info.context)
+        if account and account.role == DemoAccount.Role.ADMIN:
+            return _rider_self_payload(_admin_rider(info, id))
         profile = _authenticated_rider(info)
         if str(profile.account_id) != id:
             raise GraphQLError("Acceso no autorizado.", extensions={"code": "FORBIDDEN"})
         return _rider_self_payload(profile)
+
+    @staticmethod
+    def resolve_rider_bank_details(_root, info):
+        return decrypt_details(_authenticated_rider(info))
 
     @staticmethod
     def resolve_rider_orders(_root, info, limit=50, offset=0):

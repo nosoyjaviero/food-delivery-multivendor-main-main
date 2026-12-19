@@ -191,6 +191,17 @@ body {
   background-color: var(--dark-900);
 }
 
+.dark .taxi-admin-tabs .p-tabview-nav li .p-tabview-nav-link {
+  background-color: var(--dark-900);
+  color: #e5e7eb;
+  border-color: #4b5563;
+}
+
+.dark .taxi-admin-tabs .p-tabview-nav li.p-highlight .p-tabview-nav-link {
+  color: #a3e635;
+  border-color: #a3e635;
+}
+
 .dark .p-unselectable-text{
   background-color: var(--dark-600);
 }

@@ -89,8 +89,8 @@ Firebase y guardar su configuración como
 ## 1. Web de pedidos
 
 Módulos: inicio y descubrimiento, búsqueda y navegación de catálogo, tiendas y
-restaurantes, carrito y pedidos, cuenta de cliente, autenticación, pagos y
-contenido informativo.
+restaurantes, taxi, carrito y pedidos, cuenta de cliente, autenticación, pagos
+y contenido informativo.
 
 | Ruta | Abrir en navegador | Pantalla / módulo |
 | --- | --- | --- |
@@ -109,6 +109,7 @@ contenido informativo.
 | `/store` | [http://localhost:3000/store](http://localhost:3000/store) | Tiendas |
 | `/restaurant/[slug]/[id]` | [http://localhost:3000/restaurant/demo-restaurant/1](http://localhost:3000/restaurant/demo-restaurant/1) | Detalle de restaurante |
 | `/store/[slug]/[id]` | [http://localhost:3000/store/demo-store/1](http://localhost:3000/store/demo-store/1) | Detalle de tienda |
+| `/taxi` | [http://localhost:3000/taxi](http://localhost:3000/taxi) | Solicitud, seguimiento e historial de taxi (solo modo multivendedor) |
 | `/order/checkout` | [http://localhost:3000/order/checkout](http://localhost:3000/order/checkout) | Checkout |
 | `/order/[id]/tracking` | [http://localhost:3000/order/1/tracking](http://localhost:3000/order/1/tracking) | Seguimiento del pedido |
 | `/profile` | [http://localhost:3000/profile](http://localhost:3000/profile) | Cuenta |
@@ -139,7 +140,7 @@ contenido informativo.
 ## 2. Panel multivendedor
 
 Módulos: autenticación, administración de plataforma, vendedores, tiendas,
-productos, pedidos, configuración, zonas, despacho, soporte y finanzas.
+productos, pedidos, taxi, configuración, zonas, despacho, soporte y finanzas.
 
 | Ruta | Abrir en navegador | Pantalla / módulo |
 | --- | --- | --- |
@@ -179,6 +180,7 @@ productos, pedidos, configuración, zonas, despacho, soporte y finanzas.
 | `/general/riders/[id]` | [http://localhost:3001/general/riders/1](http://localhost:3001/general/riders/1) | Detalle de repartidor |
 | `/general/staff` | [http://localhost:3001/general/staff](http://localhost:3001/general/staff) | Personal |
 | `/general/stores` | [http://localhost:3001/general/stores](http://localhost:3001/general/stores) | Tiendas |
+| `/general/taxi` | [http://localhost:3001/general/taxi](http://localhost:3001/general/taxi) | Tarifas, lugares, conductores, tipos de vehículo y solicitudes |
 | `/general/users` | [http://localhost:3001/general/users](http://localhost:3001/general/users) | Usuarios |
 | `/general/users/user-detail/[id]` | [http://localhost:3001/general/users/user-detail/1](http://localhost:3001/general/users/user-detail/1) | Detalle de usuario |
 | `/general/vendors` | [http://localhost:3001/general/vendors](http://localhost:3001/general/vendors) | Vendedores |
@@ -295,6 +297,19 @@ locales de autenticación incluyen `ownerLogin`, `ownerSession`, `login`,
 `createUser`, `restaurantLogin`, `riderLogin`, `emailExist` y `phoneExist`.
 El catálogo ofrece descubrimiento, categorías monovendedor, configuración
 pública, banners y consultas de restaurantes.
+El módulo Taxi usa el mismo esquema GraphQL: cotización y búsqueda de taxis,
+solicitud, seguimiento e historial de viajes, operaciones del taxista y
+administración de tarifas, lugares, vehículos y conductores. El ciclo se
+documenta en [09_taxi.md](./diagramas/09_taxi.md); no usa pagos online ni
+suscripciones WebSocket.
+Consultas principales: `taxiVehicleTypes`, `taxiNearby`, `taxiQuote`,
+`taxiPlaces`, `taxiConfiguration`, `taxiTrip`, `myTaxiTrip`, `myTaxiHistory`,
+`taxiDriverState`, `taxiAdminOverview` y `taxiAlternatives`. Las mutaciones
+incluyen `requestTaxi`, `cancelTaxiTrip`, acciones de conductor y
+`saveTaxi*`/`deleteTaxi*` para administración. Las altas de prueba usan
+`driverRegistrationTestEnabled`, `submitDriverApplication` y
+`reviewDriverApplication`.
+
 Los formularios de los paneles usan mutaciones GraphQL para crear/editar
 vendedores, tiendas, categorías y productos, pero esas mutaciones no están
 implementadas en el esquema Django local. Para el estado por operación consulta
@@ -315,6 +330,17 @@ La presencia de una pantalla en este inventario indica que existe una ruta
 Next.js; no garantiza que todas las operaciones de administración estén
 implementadas en el backend local.
 
+### Otros endpoints REST
+
+| Ruta | Uso |
+| --- | --- |
+| `GET/POST /api/visual-editor` | Leer/guardar colecciones de banners, tipos y categorías |
+| `PUT /api/visual-editor/appearance` | Guardar apariencia del editor |
+| `GET /api/multivendor/appearance` | Apariencia pública multivendedor |
+| `POST /api/visual-editor/upload` | Cargar imágenes para el editor |
+| `PUT /api/visual-editor/{kind}/{id}` | Actualizar elementos editables |
+| `/api/portal/*` | Autenticación/sesión, productos, ofertas, pedidos, repartidores, ajustes, estado del restaurante y dispositivos push |
+
 ## 4. App móvil de cliente
 
 La app cliente usa React Navigation, no URL por archivo. Los nombres de la
@@ -322,7 +348,9 @@ primera columna son los identificadores de ruta; las pantallas anidadas en
 `Main` aparecen con su navegador padre. `Perfil`, favoritos, direcciones,
 pedidos y pagos requieren sesión. La opción 5 inicia solo multivendedor; la
 opción F inicia solo monovendedor. Comparten fuente, pero las dos APK usan
-identificadores Android diferentes.
+identificadores Android diferentes. El cliente móvil no incluye una pantalla
+Taxi en este código; la solicitud de taxi está en la ruta web multivendedor
+`/taxi`.
 
 ### Multivendedor
 
@@ -369,7 +397,9 @@ archivos `_layout` definen navegación, pero no agregan segmentos de URL.
 | --- | --- |
 | `/` | Entrada |
 | `/login` | Inicio de sesión |
+| `/registration` | Solicitud de alta de prueba como repartidor o taxista; requiere `DRIVER_REGISTRATION_TEST_MODE=true` y `DJANGO_DEBUG=true` |
 | `/location` | Ubicación y permisos |
+| `/taxi` | Estado del taxista, preferencias, ofertas y viajes activos |
 | `/chat` | Chat |
 | `/order-detail` | Detalle y actualización de pedido |
 | `/home/orders` | Pedidos asignados/en proceso |
