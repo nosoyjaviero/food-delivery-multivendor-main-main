@@ -12,3 +12,4 @@ export * from "./sound.interface";
 export * from "./well-done.interface";
 export * from "./chat.interface";
 export * from "./vehicle-type.interface";
+export * from "./taxi.interface";

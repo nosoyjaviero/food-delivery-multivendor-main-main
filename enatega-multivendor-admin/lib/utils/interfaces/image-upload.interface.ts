@@ -26,6 +26,7 @@ export interface IImageUploadComponentProps extends IGlobalComponentProps {
   maxFileWidth?: maxFileWidth;
   maxFileHeight?: maxFileHeight;
   fileTypes?: FileTypes[];
+  localVisualEditorUpload?: boolean;
   orientation?: ImageOrientation;
   maxVideoSize?: number;
   error?:string;

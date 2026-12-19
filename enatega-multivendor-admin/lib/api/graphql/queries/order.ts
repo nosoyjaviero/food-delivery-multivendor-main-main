@@ -19,6 +19,8 @@ export const GET_ORDERS_BY_USER = gql`
           _id
           name
         }
+        user { _id name }
+        rider { _id name }
         deliveryAddress {
           deliveryAddress
           details

@@ -91,7 +91,6 @@ vi.mock("@/lib/hooks/useCurrencyFormatter", () => ({
 
 vi.mock("@/lib/context/configuration/configuration.context", () => ({
   useConfig: () => ({
-    GOOGLE_MAPS_KEY: "browser-map-key",
     CURRENCY_SYMBOL: "$",
   }),
 }));
@@ -167,13 +166,24 @@ describe("Single Vendor order tracking", () => {
     };
   });
 
-  it("renders store acceptance from the customer order subscription without polling", () => {
+  it.each([
+    ["PREPARING", "preparing"],
+    ["READY_FOR_PICKUP", "ready"],
+  ])("shows the store's %s preparation state", (state, label) => {
+    subscribedRawOrder = {
+      _id: "order-object-id", orderId: "SV-1001",
+      orderStatus: state, orderState: state,
+    };
+    render(<SingleVendorOrderTracking orderId="SV-1001" />);
+    expect(screen.getByRole("status").textContent).toBe(label);
+    expect(queryOptions.some((options) => options.pollInterval === 10000)).toBe(true);
+  });
+
+  it("renders store acceptance from the customer order subscription", () => {
     render(<SingleVendorOrderTracking orderId="SV-1001" />);
 
     expect(screen.getByText("Preparing your order")).toBeInTheDocument();
-    expect(queryOptions.every((options) => !("pollInterval" in options))).toBe(
-      true,
-    );
+    expect(queryOptions.some((options) => options.pollInterval === 10000)).toBe(true);
     expect(subscriptionOptions).toEqual(
       expect.arrayContaining([
         expect.objectContaining({

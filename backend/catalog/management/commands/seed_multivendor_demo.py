@@ -2,6 +2,7 @@ from django.conf import settings
 from django.core.management.base import BaseCommand, CommandError
 
 from catalog.models import (
+    Banner,
     Category,
     Cuisine,
     DeliveryZone,
@@ -189,6 +190,15 @@ class Command(BaseCommand):
                 product=product,
                 title="Regular",
                 defaults={"price": "12.00"},
+            )
+
+        if not Banner.objects.filter(storefront=Banner.Storefront.MULTI).exists():
+            Banner.objects.create(
+                title="Welcome to Enatega",
+                storefront=Banner.Storefront.MULTI,
+                description="Fresh food, made for you.",
+                file="https://placehold.co/1600x420/png?text=Fresh+food,+made+for+you",
+                sort_order=1,
             )
 
         self.stdout.write(self.style.SUCCESS("Multivendor demo restaurants are ready."))

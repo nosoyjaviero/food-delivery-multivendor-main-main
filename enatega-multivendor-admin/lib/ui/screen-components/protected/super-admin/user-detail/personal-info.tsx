@@ -2,6 +2,7 @@
 import React from 'react';
 import { IUserResponse } from '@/lib/utils/interfaces/users.interface';
 import { useTranslations } from 'next-intl';
+import { parseUserDate } from '@/lib/utils/methods/user-date';
 
 interface PersonalInfoProps {
   user: IUserResponse;
@@ -45,7 +46,7 @@ const PersonalInfo: React.FC<PersonalInfoProps> = ({ user }) => {
         <div>
           <h4 className="text-base font-semibold">{t('Last Login')}</h4>
           <p>
-            {user.lastLogin ? new Date(user.lastLogin).toLocaleString() : 'N/A'}
+            {parseUserDate(user.lastLogin)?.toLocaleString() ?? 'N/A'}
           </p>
         </div>
         <div>
@@ -63,17 +64,13 @@ const PersonalInfo: React.FC<PersonalInfoProps> = ({ user }) => {
         <div>
           <h4 className="text-base font-semibold">{t('Member Since')}</h4>
           <p>
-            {user.createdAt
-              ? new Date(Number(user.createdAt)).toLocaleDateString()
-              : ''}
+            {parseUserDate(user.createdAt)?.toLocaleDateString() ?? 'N/A'}
           </p>
         </div>
         <div>
           <h4 className="text-base font-semibold">{t('Last Updated')}</h4>
           <p>
-            {user.updatedAt
-              ? new Date(Number(user.updatedAt)).toLocaleString()
-              : 'N/A'}
+            {parseUserDate(user.updatedAt)?.toLocaleString() ?? 'N/A'}
           </p>
         </div>
         <div>
@@ -81,7 +78,7 @@ const PersonalInfo: React.FC<PersonalInfoProps> = ({ user }) => {
             {t('Registration Method')}
           </h4>
           <p>
-            {user.userType === 'default' ? 'Manual' : user.userType || 'N/A'}
+            {user.userType === 'default' ? 'Manual' : ['google', 'apple'].includes(user.userType?.toLowerCase()) ? user.userType : 'N/A'}
           </p>
         </div>
         <div>

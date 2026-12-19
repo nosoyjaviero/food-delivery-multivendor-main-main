@@ -1,19 +1,21 @@
 from math import asin, cos, radians, sin, sqrt
 from datetime import timedelta
-from decimal import Decimal, ROUND_HALF_UP
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 
 import graphene
 from django.conf import settings
 from django.core import signing
 from django.db import transaction
-from django.db.models import Count, Prefetch, Q
+from django.db.models import Count, Exists, OuterRef, Prefetch, Q
 from django.utils import timezone
 from graphene.types.generic import GenericScalar
 from graphql import GraphQLError
 
 from accounts.models import DemoAccount
+from .services.delivery_pricing import delivery_rate
 from .models import (
     Banner,
+    BusinessProfile,
     Category,
     Cuisine,
     DeliveryZone,
@@ -22,6 +24,7 @@ from .models import (
     ProductDeal,
     ProductVariation,
     Restaurant,
+    RiderProfile,
     SingleVendorCart,
     SingleVendorOrder,
     ShopType as StoreShopType,
@@ -214,7 +217,7 @@ class ProductVariationType(graphene.ObjectType):
     @staticmethod
     def resolve_discounted_unit_price(parent, _info):
         deal = getattr(parent, "deal", None)
-        if not deal or not deal.is_active:
+        if not deal or not deal.is_live():
             return None
 
         price = Decimal(str(parent.price))
@@ -239,7 +242,7 @@ class ProductVariationType(graphene.ObjectType):
     @staticmethod
     def resolve_deal(parent, _info):
         deal = getattr(parent, "deal", None)
-        return deal if deal and deal.is_active else None
+        return deal if deal and deal.is_live() else None
 
 
 class ProductType(graphene.ObjectType):
@@ -509,6 +512,8 @@ class RestaurantPreviewType(graphene.ObjectType):
     opening_times = graphene.List(OpeningTimeType, name="openingTimes")
     is_available = graphene.Boolean(name="isAvailable")
     is_active = graphene.Boolean(name="isActive")
+    opening_override = graphene.Boolean(name="openingOverride")
+    opening_override_until = graphene.DateTime(name="openingOverrideUntil")
 
     @staticmethod
     def resolve_location(parent, _info):
@@ -586,6 +591,13 @@ class DeliveryZoneType(graphene.ObjectType):
     @staticmethod
     def resolve_location(parent, _info):
         return parent.location or {"coordinates": []}
+
+
+class ZonesPaginatedType(graphene.ObjectType):
+    data = graphene.List(DeliveryZoneType)
+    total_count = graphene.Int(name="totalCount")
+    current_page = graphene.Int(name="currentPage")
+    total_pages = graphene.Int(name="totalPages")
 
 
 class DealSectionType(graphene.ObjectType):
@@ -801,6 +813,7 @@ class PublicConfigurationType(graphene.ObjectType):
     rider_app_sentry_url = graphene.String(name="riderAppSentryUrl")
     google_api_key = graphene.String(name="googleApiKey")
     cloudinary_upload_url = graphene.String(name="cloudinaryUploadUrl")
+    cloudinary_api_key = graphene.String(name="cloudinaryApiKey")
     android_client_id = graphene.String(name="androidClientID")
     ios_client_id = graphene.String(name="iOSClientID")
     expo_client_id = graphene.String(name="expoClientID")
@@ -821,6 +834,9 @@ class PublicConfigurationType(graphene.ObjectType):
     )
     measurement_id = graphene.String(name="measurementId")
     is_paid_version = graphene.Boolean(name="isPaidVersion")
+    test_otp = graphene.String(name="testOtp")
+    enable_customer_demo_mode = graphene.Boolean(name="enableCustomerDemoMode")
+    customer_demo_zone_id = graphene.String(name="customerDemoZoneId")
     vapid_key = graphene.String(name="vapidKey")
     is_multi_vendor = graphene.Boolean(name="isMultiVendor")
     restaurant_count = graphene.Int(name="restaurantCount")
@@ -866,10 +882,12 @@ def _product_queryset():
 def _deal_section(section, limit):
     products = (
         Product.objects.filter(
-            is_active=True,
-            variations__is_active=True,
-            variations__deal__is_active=True,
-            variations__deal__section=section,
+            Q(
+                is_active=True,
+                variations__is_active=True,
+                variations__deal__section=section,
+            )
+            & ProductDeal.live_filter("variations__deal__")
         )
         .distinct()
         .order_by("sort_order", "title")
@@ -896,7 +914,10 @@ def _restaurants_for_shop(shop_type=None):
         "cuisines"
     )
     if shop_type:
-        restaurants = restaurants.filter(shop_type__iexact=shop_type.strip())
+        slug = shop_type.strip()
+        restaurants = restaurants.filter(
+            Q(shop_type__iexact=slug) | Q(discovery_shop_types__slug__iexact=slug)
+        ).distinct()
     return restaurants
 
 
@@ -961,6 +982,7 @@ class OrderRestaurantStubType(graphene.ObjectType):
     id = graphene.ID(name="_id")
     unique_restaurant_id = graphene.String(name="unique_restaurant_id")
     name = graphene.String()
+    shop_type = graphene.String(name="shopType")
     slug = graphene.String()
     image = graphene.String()
     logo = graphene.String()
@@ -1037,6 +1059,7 @@ class OrderDeliveryAddressStubType(graphene.ObjectType):
     delivery_address = graphene.String(name="deliveryAddress")
     details = graphene.String()
     label = graphene.String()
+    selected = graphene.Boolean()
 
     @staticmethod
     def resolve_location(parent, _info):
@@ -1068,6 +1091,23 @@ class OrderUserStubType(graphene.ObjectType):
     phone = graphene.String()
 
 
+class RiderDocumentType(graphene.ObjectType):
+    expiry_date = graphene.String(name="expiryDate")
+    image = graphene.String()
+    number = graphene.String()
+
+
+class RiderScheduleSlotType(graphene.ObjectType):
+    start_time = graphene.String(name="startTime")
+    end_time = graphene.String(name="endTime")
+
+
+class RiderScheduleType(graphene.ObjectType):
+    day = graphene.String()
+    enabled = graphene.Boolean()
+    slots = graphene.List(RiderScheduleSlotType)
+
+
 class OrderRiderStubType(graphene.ObjectType):
     id = graphene.ID(name="_id")
     name = graphene.String()
@@ -1090,6 +1130,10 @@ class OrderRiderStubType(graphene.ObjectType):
     )
     created_at = graphene.String(name="createdAt")
     updated_at = graphene.String(name="updatedAt")
+    license_details = graphene.Field(RiderDocumentType, name="licenseDetails")
+    vehicle_details = graphene.Field(RiderDocumentType, name="vehicleDetails")
+    time_zone = graphene.String(name="timeZone")
+    work_schedule = graphene.List(RiderScheduleType, name="workSchedule")
 
 
 class OrderEtaCoordinateStubType(graphene.ObjectType):
@@ -1140,6 +1184,8 @@ class OrderStubType(graphene.ObjectType):
     order_amount = graphene.Float(name="orderAmount")
     paid_amount = graphene.Float(name="paidAmount")
     delivery_charges = graphene.Float(name="deliveryCharges")
+    requested_vehicle = graphene.String(name="requestedVehicle")
+    rider_rate = graphene.Decimal(name="riderRate")
     delivery_discount = graphene.Float(name="deliveryDiscount")
     coupon_discount = graphene.Float(name="couponDiscount")
     order_date = graphene.String(name="orderDate")
@@ -1151,6 +1197,7 @@ class OrderStubType(graphene.ObjectType):
     reason = graphene.String()
     is_picked_up = graphene.Boolean(name="isPickedUp")
     is_active = graphene.Boolean(name="isActive")
+    is_rider_ringed = graphene.Boolean(name="isRiderRinged")
     is_priority = graphene.Boolean(name="isPriority")
     delivery_type = graphene.String(name="deliveryType")
     scheduled_at = graphene.String(name="scheduledAt")
@@ -1174,6 +1221,7 @@ class OrderStubType(graphene.ObjectType):
     coupon_discount_applied = graphene.Boolean(name="couponDiscountApplied")
     credits_applied = graphene.Float(name="creditsApplied")
     restaurant = graphene.Field(OrderRestaurantStubType)
+    zone = graphene.Field(DeliveryZoneType)
     delivery_address = graphene.Field(
         OrderDeliveryAddressStubType, name="deliveryAddress"
     )
@@ -1364,16 +1412,50 @@ class AdminStaffStubType(graphene.ObjectType):
     updated_at = graphene.String(name="updatedAt")
 
 
+class RidersPaginatedResult(graphene.ObjectType):
+    data = graphene.List(OrderRiderStubType)
+    total_count = graphene.Int(name="totalCount")
+    current_page = graphene.Int(name="currentPage")
+    total_pages = graphene.Int(name="totalPages")
+
+
+class StaffsPaginatedResult(graphene.ObjectType):
+    data = graphene.List(AdminStaffStubType)
+    total_count = graphene.Int(name="totalCount")
+    current_page = graphene.Int(name="currentPage")
+    total_pages = graphene.Int(name="totalPages")
+
+
+class OrdersByUserResult(graphene.ObjectType):
+    orders = graphene.List(OrderStubType)
+    total_count = graphene.Int(name="totalCount")
+    current_page = graphene.Int(name="currentPage")
+    total_pages = graphene.Int(name="totalPages")
+    next_page = graphene.Int(name="nextPage")
+    prev_page = graphene.Int(name="prevPage")
+
+
 class AdminRestaurantType(RestaurantPreviewType):
     unique_restaurant_id = graphene.String(name="unique_restaurant_id")
     address = graphene.String()
     username = graphene.String()
     order_prefix = graphene.String(name="orderPrefix")
     tax = graphene.Float()
+    delivery_rate = graphene.Float(name="deliveryRate")
+    free_delivery = graphene.Boolean(name="freeDelivery")
     commission_rate = graphene.Float(name="commissionRate")
     shop_type = graphene.String(name="shopType")
     owner = graphene.Field(VendorStubType)
     zone = graphene.Field(DeliveryZoneType)
+
+    @staticmethod
+    def resolve_delivery_rate(parent, _info):
+        business = BusinessProfile.objects.filter(
+            restaurant=parent, mode=BusinessProfile.Mode.MULTI, owner__is_active=True
+        ).first()
+        if business is None:
+            return None
+        return float(delivery_rate(business))
 
 
 class RestaurantsPaginatedResult(graphene.ObjectType):
@@ -1644,6 +1726,18 @@ def _require_admin(info):
     return account
 
 
+def _authenticated_rider(info):
+    from accounts.schema import _account_from_request
+
+    account = _account_from_request(info.context)
+    if not account or account.role != DemoAccount.Role.RIDER:
+        raise GraphQLError("Autenticación de repartidor requerida.", extensions={"code": "UNAUTHENTICATED"})
+    profile = RiderProfile.objects.select_related("account", "zone", "business").filter(account=account).first()
+    if profile is None:
+        raise GraphQLError("Perfil de repartidor no encontrado.", extensions={"code": "FORBIDDEN"})
+    return profile
+
+
 def _single_vendor_customer(info):
     from accounts.schema import _account_from_request
 
@@ -1705,7 +1799,7 @@ def _single_vendor_cart_data(account):
             )
 
         deal = getattr(variation, "deal", None)
-        if deal and deal.is_active:
+        if deal and deal.is_live():
             has_deals = True
             if deal.discount_type == ProductDeal.DiscountType.PERCENTAGE:
                 discount = variation.price * deal.discount_value / Decimal("100")
@@ -1978,12 +2072,13 @@ def _order_payload(order):
     }
     expected_time = None
     rider_payload = None
-    if isinstance(order, MultiVendorOrder):
+    if order.business_id and order.business.restaurant_id:
         business_restaurant = order.business.restaurant
         if business_restaurant:
             restaurant = {
                 "id": str(business_restaurant.pk),
                 "name": business_restaurant.name,
+                "shop_type": business_restaurant.shop_type,
                 "slug": business_restaurant.slug,
                 "image": business_restaurant.image,
                 "logo": business_restaurant.logo,
@@ -1994,6 +2089,21 @@ def _order_payload(order):
                 order.created_at
                 + timedelta(minutes=business_restaurant.delivery_time)
             ).isoformat()
+    elif order.business_id:
+        business = order.business
+        configured = business.delivery_settings.get("pickupCoordinates")
+        if isinstance(configured, dict):
+            try:
+                configured = [float(configured["longitude"]), float(configured["latitude"])]
+            except (KeyError, TypeError, ValueError):
+                configured = []
+        restaurant = {
+            "id": str(business.pk),
+            "name": business.name,
+            "image": "",
+            "address": business.delivery_settings.get("pickupAddress", ""),
+            "location": {"coordinates": configured if isinstance(configured, list) else []},
+        }
     if order.assigned_rider_id:
         rider_profile = order.assigned_rider
         rider = rider_profile.account
@@ -2035,6 +2145,8 @@ def _order_payload(order):
         "order_amount": float(order.order_amount),
         "paid_amount": 0,
         "delivery_charges": float(order.delivery_charges),
+        "requested_vehicle": getattr(order, "requested_vehicle", "") or None,
+        "rider_rate": getattr(order, "rider_rate", None),
         "delivery_discount": 0,
         "coupon_discount": 0,
         "tipping": float(order.tipping),
@@ -2072,6 +2184,27 @@ _ACTIVE_ORDER_STATUSES = {
     "ASSIGNED",
     "PICKED",
 }
+
+
+def _admin_riders():
+    active_assignments = MultiVendorOrder.objects.filter(
+        assigned_rider_id=OuterRef("pk"), status__in=_ACTIVE_ORDER_STATUSES,
+    )
+    return RiderProfile.objects.filter(
+        business__mode=BusinessProfile.Mode.MULTI,
+    ).select_related("account", "zone").annotate(
+        has_active_assignment=Exists(active_assignments),
+    ).order_by("account__name", "pk")
+
+
+def _admin_rider_payload(rider):
+    return {
+        "id": str(rider.account_id), "name": rider.account.name,
+        "username": rider.account.identifier, "phone": rider.account.phone,
+        "available": rider.is_available, "vehicle_type": rider.vehicle_type,
+        "assigned": rider.has_active_assignment, "is_active": rider.account.is_active,
+        "zone": rider.zone,
+    }
 
 
 class UpdateSingleVendorCart(graphene.Mutation):
@@ -2207,6 +2340,81 @@ class ClearSingleVendorCart(graphene.Mutation):
         return {"success": True, "message": "Cart cleared"}
 
 
+def _rider_self_payload(profile):
+    return {
+        "id": str(profile.account_id),
+        "name": profile.account.name,
+        "username": profile.account.identifier,
+        "email": profile.account.identifier,
+        "phone": profile.account.phone,
+        "available": profile.is_available,
+        "is_active": profile.account.is_active,
+        "vehicle_type": profile.vehicle_type,
+        "zone": profile.zone,
+        "location": {"coordinates": [float(profile.longitude), float(profile.latitude)]}
+        if profile.latitude is not None and profile.longitude is not None else None,
+        "updated_at": profile.updated_at.isoformat(),
+    }
+
+
+def _rider_coordinate(value, label, limit):
+    try:
+        number = Decimal(str(value).strip())
+    except (InvalidOperation, ValueError):
+        raise GraphQLError(f"{label} no es una coordenada válida.", extensions={"code": "BAD_USER_INPUT"}) from None
+    if not number.is_finite() or abs(number) > limit:
+        raise GraphQLError(f"{label} está fuera de rango.", extensions={"code": "BAD_USER_INPUT"})
+    return number.quantize(Decimal("0.000001"), rounding=ROUND_HALF_UP)
+
+
+class UpdateRiderLocation(graphene.Mutation):
+    class Arguments:
+        latitude = graphene.String(required=True)
+        longitude = graphene.String(required=True)
+        accuracy = graphene.Float()
+        heading = graphene.Float()
+        speed = graphene.Float()
+        device_timestamp = graphene.String(name="deviceTimestamp")
+
+    Output = OrderRiderStubType
+
+    @staticmethod
+    def mutate(_root, info, latitude, longitude, **_kwargs):
+        profile = _authenticated_rider(info)
+        latitude = _rider_coordinate(latitude, "La latitud", 90)
+        longitude = _rider_coordinate(longitude, "La longitud", 180)
+        if latitude == 0 and longitude == 0:
+            raise GraphQLError("La ubicación recibida no es válida.", extensions={"code": "BAD_USER_INPUT"})
+        profile.latitude = latitude
+        profile.longitude = longitude
+        profile.save(update_fields=["latitude", "longitude", "updated_at"])
+        return _rider_self_payload(profile)
+
+
+class ToggleRiderAvailability(graphene.Mutation):
+    class Arguments:
+        id = graphene.String(required=True)
+
+    Output = OrderRiderStubType
+
+    @staticmethod
+    @transaction.atomic
+    def mutate(_root, info, id):
+        profile = _authenticated_rider(info)
+        if str(profile.account_id) != id:
+            raise GraphQLError("Acceso no autorizado.", extensions={"code": "FORBIDDEN"})
+        locked = RiderProfile.objects.select_for_update().get(pk=profile.pk)
+        if not locked.is_available and (locked.latitude is None or locked.longitude is None):
+            raise GraphQLError(
+                "Comparte tu ubicación antes de ponerte disponible.",
+                extensions={"code": "LOCATION_REQUIRED"},
+            )
+        locked.is_available = not locked.is_available
+        locked.save(update_fields=["is_available", "updated_at"])
+        profile.is_available = locked.is_available
+        profile.updated_at = locked.updated_at
+        return _rider_self_payload(profile)
+
 class CatalogQuery(graphene.ObjectType):
     single_vendor_discovery = graphene.Field(
         SingleVendorDiscoveryType,
@@ -2289,6 +2497,10 @@ class CatalogQuery(graphene.ObjectType):
     )
     get_schedule_by_day = graphene.List(ScheduleDayType)
     recent_active_order = graphene.Field(RecentActiveOrderType)
+    order_details = graphene.Field(
+        OrderStubType,
+        id=graphene.String(required=True),
+    )
     order_details_page = graphene.Field(
         OrderDetailsPageType,
         order_id=graphene.String(required=True, name="orderId"),
@@ -2347,8 +2559,28 @@ class CatalogQuery(graphene.ObjectType):
         pagination=graphene.Argument(PaginationInput),
     )
     zones = graphene.List(DeliveryZoneType)
+    zones_paginated = graphene.Field(
+        ZonesPaginatedType,
+        page=graphene.Int(),
+        limit=graphene.Int(),
+        search=graphene.String(),
+        is_active=graphene.Boolean(name="isActive"),
+    )
     riders = graphene.List(OrderRiderStubType)
+    rider = graphene.Field(OrderRiderStubType, id=graphene.String(required=True))
+    rider_orders = graphene.List(
+        OrderStubType, limit=graphene.Int(), offset=graphene.Int()
+    )
+    riders_paginated = graphene.Field(
+        RidersPaginatedResult, page=graphene.Int(), limit=graphene.Int(),
+        search=graphene.String(), zone=graphene.String(), available=graphene.Boolean(),
+        is_active=graphene.Boolean(name="isActive"),
+    )
     staffs = graphene.List(AdminStaffStubType)
+    staffs_paginated = graphene.Field(
+        StaffsPaginatedResult, page=graphene.Int(), limit=graphene.Int(),
+        search=graphene.String(), is_active=graphene.Boolean(name="isActive"),
+    )
     get_active_orders = graphene.Field(
         ActiveOrdersResultType,
         restaurant_id=graphene.ID(name="restaurantId"),
@@ -2368,6 +2600,10 @@ class CatalogQuery(graphene.ObjectType):
     vendors = graphene.List(VendorStubType)
     users = graphene.List(AdminUserStubType)
     user = graphene.Field(AdminUserStubType, id=graphene.ID(required=True))
+    orders_by_user = graphene.Field(
+        OrdersByUserResult, user_id=graphene.ID(required=True, name="userId"),
+        page=graphene.Int(), limit=graphene.Int(),
+    )
     users_paginated = graphene.Field(
         UsersPaginatedResult,
         page=graphene.Int(),
@@ -2506,7 +2742,7 @@ class CatalogQuery(graphene.ObjectType):
 
         return SingleVendorDiscoveryType(
             catalog_version=configuration.catalog_version,
-            banners=Banner.objects.filter(is_active=True),
+            banners=Banner.objects.filter(is_active=True, storefront=Banner.Storefront.SINGLE),
             categories=categories,
             deals=DealsType(
                 limited_time=_deal_section(
@@ -2817,6 +3053,22 @@ class CatalogQuery(graphene.ObjectType):
         }
 
     @staticmethod
+    def resolve_order_details(_root, info, id):
+        account = _single_vendor_customer(info)
+        orders = MultiVendorOrder.objects.select_related(
+            "business__restaurant", "assigned_rider__account"
+        ).filter(customer=account)
+        order = orders.filter(order_id=id).first()
+        if order is None:
+            try:
+                order_pk = int(id)
+            except (TypeError, ValueError):
+                order_pk = None
+            if order_pk is not None:
+                order = orders.filter(pk=order_pk).first()
+        return _order_payload(order) if order else None
+
+    @staticmethod
     def resolve_order_details_page(_root, info, order_id):
         account = _single_vendor_customer(info)
         order = SingleVendorOrder.objects.filter(
@@ -2900,22 +3152,22 @@ class CatalogQuery(graphene.ObjectType):
 
     @staticmethod
     def resolve_banners(_root, _info):
-        return Banner.objects.filter(is_active=True)
+        return Banner.objects.filter(is_active=True, storefront=Banner.Storefront.MULTI)
 
     @staticmethod
     def resolve_cuisines(_root, _info):
-        return Cuisine.objects.all().order_by("name")
+        return Cuisine.objects.filter(is_active=True).order_by("name")
 
     @staticmethod
     def resolve_attached_cuisines(_root, _info):
-        return Cuisine.objects.filter(restaurants__is_active=True).distinct()
+        return Cuisine.objects.filter(is_active=True, restaurants__is_active=True).distinct()
 
     @staticmethod
     def resolve_near_by_restaurants_cuisines(
         _root, _info, latitude=None, longitude=None, shop_type=None
     ):
         restaurants = _restaurants_for_shop(shop_type)
-        return Cuisine.objects.filter(restaurants__in=restaurants).distinct()
+        return Cuisine.objects.filter(is_active=True, restaurants__in=restaurants).distinct()
 
     @staticmethod
     def resolve_near_by_restaurants_preview(
@@ -3017,16 +3269,136 @@ class CatalogQuery(graphene.ObjectType):
         return DeliveryZone.objects.all()
 
     @staticmethod
-    def resolve_riders(_root, _info):
-        return []
+    def resolve_zones_paginated(_root, info, page=1, limit=10, search=None, is_active=None):
+        _require_admin(info)
+        page, limit = max(page or 1, 1), min(max(limit or 10, 1), 100)
+        zones = DeliveryZone.objects.all()
+        if search:
+            zones = zones.filter(Q(title__icontains=search) | Q(description__icontains=search))
+        if is_active is not None:
+            zones = zones.filter(is_active=is_active)
+        count = zones.count()
+        return ZonesPaginatedType(
+            data=list(zones[(page - 1) * limit:page * limit]),
+            total_count=count, current_page=page, total_pages=(count + limit - 1) // limit,
+        )
+
+    @staticmethod
+    def resolve_riders(_root, info):
+        _require_admin(info)
+        return [_admin_rider_payload(rider) for rider in _admin_riders()]
+
+    @staticmethod
+    def resolve_rider(_root, info, id):
+        profile = _authenticated_rider(info)
+        if str(profile.account_id) != id:
+            raise GraphQLError("Acceso no autorizado.", extensions={"code": "FORBIDDEN"})
+        return _rider_self_payload(profile)
+
+    @staticmethod
+    def resolve_rider_orders(_root, info, limit=50, offset=0):
+        profile = _authenticated_rider(info)
+        limit = min(max(limit or 50, 1), 100)
+        offset = max(offset or 0, 0)
+        queries = []
+        if profile.platform_delivery_approved:
+            queries.append(MultiVendorOrder.objects.filter(assigned_rider=profile))
+        elif profile.business and profile.business.mode == BusinessProfile.Mode.MULTI:
+            queries.append(MultiVendorOrder.objects.filter(assigned_rider=profile, business=profile.business))
+        if profile.platform_delivery_approved:
+            queries.append(SingleVendorOrder.objects.filter(assigned_rider=profile))
+        elif profile.business and profile.business.mode == BusinessProfile.Mode.SINGLE:
+            queries.append(SingleVendorOrder.objects.filter(assigned_rider=profile, business=profile.business))
+        orders = []
+        for query in queries:
+            orders.extend(query.select_related(
+                "business__restaurant", "assigned_rider__account", "customer"
+            )[:offset + limit])
+        orders.sort(key=lambda order: order.created_at, reverse=True)
+        result = []
+        for order in orders[offset:offset + limit]:
+            payload = _order_payload(order)
+            if order.status in {"PENDING", "CONFIRMED", "PREPARING", "READY_FOR_PICKUP", "ACCEPTED", "ASSIGNED"}:
+                payload["order_status"] = "ASSIGNED"
+            elif order.status in {"OUT_FOR_DELIVERY", "PICKED", "PICKED_UP", "ON_ROUTE"}:
+                payload["order_status"] = "PICKED"
+                payload["order_state"] = "ON_ROUTE"
+            payload["user"] = {
+                "id": str(order.customer_id),
+                "name": order.customer.name,
+                "phone": order.customer.phone,
+            }
+            result.append(payload)
+        return result
+
+    @staticmethod
+    def resolve_riders_paginated(_root, info, page=1, limit=10, search=None,
+                                 zone=None, available=None, is_active=None):
+        _require_admin(info)
+        riders = _admin_riders()
+        if search:
+            riders = riders.filter(
+                Q(account__name__icontains=search) | Q(account__identifier__icontains=search)
+                | Q(account__phone__icontains=search)
+            )
+        if zone:
+            if not zone.isdigit():
+                raise GraphQLError("Zona no válida.")
+            riders = riders.filter(zone_id=int(zone))
+        if available is not None:
+            riders = riders.filter(is_available=available)
+        if is_active is not None:
+            riders = riders.filter(account__is_active=is_active)
+        page, limit = max(page or 1, 1), min(max(limit or 10, 1), 100)
+        count = riders.count()
+        return RidersPaginatedResult(
+            data=[_admin_rider_payload(rider) for rider in riders[(page - 1) * limit:page * limit]],
+            total_count=count, current_page=page, total_pages=(count + limit - 1) // limit,
+        )
 
     @staticmethod
     def resolve_staffs(_root, _info):
         return []
 
     @staticmethod
-    def resolve_get_active_orders(_root, _info, **kwargs):
-        return ActiveOrdersResultType(total_count=0, orders=[])
+    def resolve_staffs_paginated(_root, info, **_kwargs):
+        _require_admin(info)
+        raise GraphQLError(
+            "La gestión de personal todavía no está disponible en el backend local.",
+            extensions={"code": "NOT_IMPLEMENTED"},
+        )
+
+    @staticmethod
+    def resolve_get_active_orders(_root, info, restaurant_id=None, page=1,
+                                  rows_per_page=10, actions=None, search=None,
+                                  order_status=None):
+        _require_admin(info)
+        page = max(page or 1, 1)
+        limit = min(max(rows_per_page or 10, 1), 100)
+        orders = MultiVendorOrder.objects.select_related(
+            "business__restaurant", "business__delivery_zone", "customer",
+            "assigned_rider__account",
+        )
+        statuses = actions or order_status or list(_ACTIVE_ORDER_STATUSES)
+        orders = orders.filter(status__in=statuses)
+        if restaurant_id:
+            orders = orders.filter(business__restaurant_id=restaurant_id)
+        if search:
+            orders = orders.filter(
+                Q(order_id__icontains=search) | Q(business__name__icontains=search)
+                | Q(customer__name__icontains=search)
+            )
+        count = orders.count()
+        payloads = []
+        for order in orders[(page - 1) * limit:page * limit]:
+            payload = _order_payload(order)
+            payload["zone"] = order.business.delivery_zone
+            payload["user"] = {
+                "id": str(order.customer_id), "name": order.customer.name,
+                "email": order.customer.identifier, "phone": order.customer.phone,
+            }
+            payloads.append(payload)
+        return ActiveOrdersResultType(total_count=count, orders=payloads)
 
     @staticmethod
     def resolve_get_dashboard_users(_root, _info):
@@ -3078,6 +3450,29 @@ class CatalogQuery(graphene.ObjectType):
             pk=id,
             role=DemoAccount.Role.CUSTOMER,
         ).first()
+
+    @staticmethod
+    def resolve_orders_by_user(_root, info, user_id, page=1, limit=10):
+        _require_admin(info)
+        page, limit = max(page or 1, 1), min(max(limit or 10, 1), 100)
+        orders = MultiVendorOrder.objects.filter(customer_id=user_id).select_related(
+            "business__restaurant", "customer", "assigned_rider__account",
+        ).order_by("-created_at", "-pk")
+        count = orders.count()
+        total_pages = (count + limit - 1) // limit
+        payloads = []
+        for order in orders[(page - 1) * limit:page * limit]:
+            payload = _order_payload(order)
+            payload["user"] = {
+                "id": str(order.customer_id), "name": order.customer.name,
+                "email": order.customer.identifier, "phone": order.customer.phone,
+            }
+            payloads.append(payload)
+        return OrdersByUserResult(
+            orders=payloads, total_count=count, current_page=page, total_pages=total_pages,
+            next_page=page + 1 if page < total_pages else None,
+            prev_page=page - 1 if page > 1 and total_pages else None,
+        )
 
     @staticmethod
     def resolve_users_paginated(

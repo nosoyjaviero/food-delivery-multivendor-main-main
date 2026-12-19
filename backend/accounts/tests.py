@@ -5,7 +5,7 @@ from django.core.management import call_command
 from django.test import override_settings
 from graphene_django.utils.testing import GraphQLTestCase
 
-from catalog.models import Restaurant, StoreConfiguration
+from catalog.models import Restaurant, RiderProfile, StoreConfiguration
 from .models import CustomerAddress, DemoAccount
 
 
@@ -17,6 +17,17 @@ class DemoAuthenticationTests(GraphQLTestCase):
         super().setUpClass()
         with override_settings(DEBUG=True):
             call_command("seed_demo_users")
+        for account in DemoAccount.objects.filter(role=DemoAccount.Role.RIDER):
+            RiderProfile.objects.get_or_create(account=account, defaults={"vehicle_type": "motorbike"})
+
+    def test_rider_login_reports_missing_profile(self):
+        account = DemoAccount.objects.get(identifier="ryanabotreef")
+        account.rider_profile.delete()
+        response = self.query(
+            'mutation { riderLogin(username: "ryanabotreef", password: "Rider@123", timeZone: "UTC") { token } }'
+        ).json()
+        self.assertIsNone(response["data"]["riderLogin"])
+        self.assertEqual(response["errors"][0]["extensions"]["code"], "RIDER_PROFILE_MISSING")
 
     def test_seeded_demo_credentials_authenticate(self):
         cases = (
@@ -149,7 +160,16 @@ class DemoAuthenticationTests(GraphQLTestCase):
         )
 
         favorites = self.query(
-            "{ userFavourite { _id name reviewCount categories { _id title } } }",
+            """
+            {
+              userFavourite {
+                _id name isActive image logo slug shopType
+                location { coordinates }
+                deliveryTime minimumOrder isAvailable reviewCount reviewAverage
+                categories { _id title }
+              }
+            }
+            """,
             headers=headers,
         )
         self.assertResponseNoErrors(favorites)
@@ -511,6 +531,7 @@ class CustomerAddressTests(GraphQLTestCase):
             query = """
             mutation SaveAddress($addressInput: AddressInput!) {
               createAddress(addressInput: $addressInput) {
+                savedAddress { _id deliveryAddress selected location { coordinates } }
                 addresses {
                   _id label deliveryAddress details selected
                   location { coordinates }
@@ -564,6 +585,7 @@ class CustomerAddressTests(GraphQLTestCase):
         second_address = next(item for item in addresses if item["label"] == "Work")
         second_id = second_address["_id"]
         self.assertFalse(second_address["selected"])
+        self.assertEqual(second.json()["data"]["createAddress"]["savedAddress"]["_id"], second_id)
 
         selected = self.address_mutation("selectAddress", address_id=second_id)
         self.assertResponseNoErrors(selected)
@@ -592,6 +614,7 @@ class CustomerAddressTests(GraphQLTestCase):
         )
         self.assertEqual(edited_address["deliveryAddress"], "3 Main Street")
         self.assertFalse(edited_address["selected"])
+        self.assertEqual(edited.json()["data"]["editAddress"]["savedAddress"]["_id"], first_id)
 
         deleted = self.address_mutation("deleteAddress", address_id=second_id)
         self.assertResponseNoErrors(deleted)

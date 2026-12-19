@@ -1,17 +1,16 @@
 // Core
-import { FontAwesomeIcon } from '@fortawesome/react-fontawesome';
-import { useState } from 'react';
+import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
+import { useState } from "react";
 
 // Prime React
-import { IconField } from 'primereact/iconfield';
-import { InputIcon } from 'primereact/inputicon';
-import { InputText } from 'primereact/inputtext';
+import { InputIcon } from "primereact/inputicon";
+import { InputText } from "primereact/inputtext";
 
 // Icons
-import { faEye } from '@fortawesome/free-solid-svg-icons';
+import { faEye } from "@fortawesome/free-solid-svg-icons";
 
 // Interfaces
-import { IPasswordTextFieldProps } from '@/lib/utils/interfaces';
+import { IPasswordTextFieldProps } from "@/lib/utils/interfaces";
 
 // Prime React
 
@@ -30,7 +29,7 @@ export default function CustomPasswordTextField({
   const _icon = faEye;
 
   return (
-    <IconField iconPosition={'left'}>
+    <div className="p-icon-field p-icon-field-left w-full">
       <InputIcon
         className="cursor-pointer"
         onClick={() => setIsVisible((prevState) => !prevState)}
@@ -45,12 +44,12 @@ export default function CustomPasswordTextField({
           </label>
         )}
         <InputText
-          type={isVisible ? 'text' : 'password'}
+          type={isVisible ? "text" : "password"}
           className={`h-10 w-full border border-gray-300 border-inherit px-0 text-sm focus:shadow-none focus:outline-none ${className}`}
           placeholder={placeholder}
           {...props}
         />
       </div>
-    </IconField>
+    </div>
   );
 }

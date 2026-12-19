@@ -17,6 +17,8 @@ set "NEXT_PUBLIC_SINGLE_VENDOR_SERVER_URL="
 set "NEXT_PUBLIC_SINGLE_VENDOR_WS_SERVER_URL="
 set "NEXT_PUBLIC_SINGLE_VENDOR_REST_URL="
 set "NEXT_PUBLIC_SINGLE_VENDOR_ENABLED="
+set "EXPO_PUBLIC_GRAPHQL_URL="
+set "EXPO_PUBLIC_WS_GRAPHQL_URL="
 set "APP_WEB_STARTED="
 cls
 echo ========================================
@@ -43,10 +45,14 @@ echo  H. Generar APK local de cliente monovendedor
 echo  I. Web de pedidos monovendedor
 echo  J. Prueba remota de repartidor (Cloudflare)
 echo  K. Portal de negocios
+echo  L. Web de repartidor en React
+echo  M. Iniciar varias apps por Internet
 echo  0. Salir
 echo.
-choice /C 123456789ABCDEFGHIJK0 /N /M "Selecciona una opcion: "
-if errorlevel 21 exit /b 0
+choice /C 123456789ABCDEFGHIJKLM0 /N /M "Selecciona una opcion: "
+if errorlevel 23 exit /b 0
+if errorlevel 22 goto remote_batch
+if errorlevel 21 goto rider_browser_web
 if errorlevel 20 goto business_portal
 if errorlevel 19 goto rider_remote
 if errorlevel 18 goto single_web
@@ -92,11 +98,19 @@ if not exist "%~dp0scripts\start-app-cloudflare.ps1" (
     pause
     goto menu
 )
-powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0scripts\start-app-cloudflare.ps1" -BackendOnly
-if errorlevel 1 (
-    echo.
-    echo No se pudo publicar el backend temporalmente.
+start "Internet - Backend Enatega" powershell -NoExit -NoProfile -ExecutionPolicy Bypass -File "%~dp0scripts\start-app-cloudflare.ps1" -BackendOnly
+echo Revisa la ventana de Internet para confirmar el inicio.
+pause
+goto menu
+
+:remote_batch
+if not exist "%~dp0scripts\start-app-cloudflare.ps1" (
+    echo No se encontro scripts\start-app-cloudflare.ps1.
+    pause
+    goto menu
 )
+start "Internet - Varias apps Enatega" powershell -NoExit -NoProfile -ExecutionPolicy Bypass -File "%~dp0scripts\start-app-cloudflare.ps1" -InteractiveBatch
+echo Selecciona las aplicaciones en la nueva ventana.
 pause
 goto menu
 
@@ -112,11 +126,8 @@ if not exist "%~dp0scripts\start-app-cloudflare.ps1" (
     pause
     goto menu
 )
-powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0scripts\start-app-cloudflare.ps1" -Module "enatega-multivendor-rider" -AppName "App de repartidor" -Port 8087 -VendorMode "TOGGLE"
-if errorlevel 1 (
-    echo.
-    echo No se pudo iniciar la prueba remota del repartidor.
-)
+start "Internet - App de repartidor" powershell -NoExit -NoProfile -ExecutionPolicy Bypass -File "%~dp0scripts\start-app-cloudflare.ps1" -Module "enatega-multivendor-rider" -AppName "App de repartidor" -Port 8087 -VendorMode "TOGGLE"
+echo Revisa la ventana de Internet para confirmar el inicio.
 pause
 goto menu
 
@@ -261,12 +272,28 @@ goto launch
 :rider_web
 set "APP_DIR=enatega-multivendor-rider"
 set "APP_NAME=App de repartidor en navegador"
+set "EXPO_PUBLIC_GRAPHQL_URL=http://127.0.0.1:8000/graphql"
+set "EXPO_PUBLIC_WS_GRAPHQL_URL=ws://127.0.0.1:8000/graphql"
 set "APP_PORT=8084"
 set "APP_VENDOR_MODE=TOGGLE"
 set "APP_IS_WEB=true"
 set "APP_RUNTIME_BIN=expo.cmd"
 set "START_COMMAND=npm run web -- --port 8084"
 set "APP_URL=http://localhost:8084"
+set "APP_WEB_MODE=true"
+goto launch
+
+:rider_browser_web
+set "APP_DIR=enatega-multivendor-rider"
+set "APP_NAME=Web de repartidor (React)"
+set "EXPO_PUBLIC_GRAPHQL_URL=http://127.0.0.1:8000/graphql"
+set "EXPO_PUBLIC_WS_GRAPHQL_URL=ws://127.0.0.1:8000/graphql"
+set "APP_PORT=8089"
+set "APP_VENDOR_MODE=TOGGLE"
+set "APP_IS_WEB=true"
+set "APP_RUNTIME_BIN=expo.cmd"
+set "START_COMMAND=npm run web -- --port 8089"
+set "APP_URL=http://localhost:8089"
 set "APP_WEB_MODE=true"
 goto launch
 
@@ -350,11 +377,16 @@ if not exist "%~dp0scripts\start-app-cloudflare.ps1" (
     pause
     goto menu
 )
-powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0scripts\start-app-cloudflare.ps1" -Module "%APP_DIR%" -AppName "%APP_NAME%" -Port %APP_PORT% -VendorMode "%APP_VENDOR_MODE%" -IsWeb "%APP_IS_WEB%" -IsAdmin "%APP_IS_ADMIN%"
-if errorlevel 1 (
-    echo.
-    echo No se pudo iniciar %APP_NAME% por Internet.
-)
+if /I not "%APP_DIR%"=="enatega-multivendor-web" goto launch_remote_single
+choice /C SN /N /M "Iniciar tambien la otra web (opcion 1/I) en Internet? [S]i / [N]o: "
+if errorlevel 2 goto launch_remote_single
+start "Internet - %APP_NAME%" powershell -NoExit -NoProfile -ExecutionPolicy Bypass -File "%~dp0scripts\start-app-cloudflare.ps1" -Module "%APP_DIR%" -AppName "%APP_NAME%" -Port %APP_PORT% -VendorMode "%APP_VENDOR_MODE%" -IsWeb "%APP_IS_WEB%" -IsAdmin "%APP_IS_ADMIN%" -BothWebModes
+goto launch_remote_result
+
+:launch_remote_single
+start "Internet - %APP_NAME%" powershell -NoExit -NoProfile -ExecutionPolicy Bypass -File "%~dp0scripts\start-app-cloudflare.ps1" -Module "%APP_DIR%" -AppName "%APP_NAME%" -Port %APP_PORT% -VendorMode "%APP_VENDOR_MODE%" -IsWeb "%APP_IS_WEB%" -IsAdmin "%APP_IS_ADMIN%"
+:launch_remote_result
+echo Revisa la ventana de Internet para confirmar el inicio.
 pause
 goto menu
 

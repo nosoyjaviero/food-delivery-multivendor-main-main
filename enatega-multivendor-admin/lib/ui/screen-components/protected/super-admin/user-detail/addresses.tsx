@@ -20,7 +20,7 @@ const Addresses: React.FC<AddressesProps> = ({ addresses }) => {
           title={
             <div className="flex justify-between items-center">
               <span className="text-lg font-semibold dark:text-white">
-                {t(addr.label)}
+                {t.has(addr.label) ? t(addr.label) : addr.label}
               </span>
               {addr.selected && <Tag value="Default" severity="success" />}
             </div>

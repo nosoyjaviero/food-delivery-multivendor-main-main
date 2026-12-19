@@ -1,4 +1,5 @@
 from django.conf import settings
+from django.conf.urls.static import static
 from django.urls import path
 from graphene_django.views import GraphQLView
 from django.views.decorators.csrf import csrf_exempt
@@ -24,11 +25,20 @@ from catalog.portal_views import (
     portal_riders,
     portal_session,
     portal_settings,
+    portal_restaurant_status,
+)
+from catalog.visual_editor_views import (
+    editor_appearance, editor_collection, editor_item, editor_upload, public_appearance,
 )
 
 urlpatterns = [
     path("graphql", csrf_exempt(GraphQLView.as_view(graphiql=False))),
     path("graphql/", csrf_exempt(GraphQLView.as_view(graphiql=False))),
+    path("api/visual-editor", editor_collection, name="visual-editor"),
+    path("api/visual-editor/appearance", editor_appearance, name="visual-editor-appearance"),
+    path("api/multivendor/appearance", public_appearance, name="multivendor-appearance"),
+    path("api/visual-editor/upload", editor_upload, name="visual-editor-upload"),
+    path("api/visual-editor/<str:kind>/<int:pk>", editor_item, name="visual-editor-item"),
     path("api/maps/config", map_config, name="map-config"),
     path("api/exchange-rate", exchange_rate, name="exchange-rate"),
     path("api/maps/search", map_search, name="map-search"),
@@ -68,9 +78,13 @@ urlpatterns = [
         name="portal-rider-detail",
     ),
     path("api/portal/settings", portal_settings, name="portal-settings"),
+    path("api/portal/restaurant-status", portal_restaurant_status, name="portal-restaurant-status"),
     path(
         "api/portal/notifications/devices",
         business_push_devices,
         name="portal-push-devices",
     ),
 ]
+
+if settings.DEBUG:
+    urlpatterns += static(settings.MEDIA_URL, document_root=settings.MEDIA_ROOT)

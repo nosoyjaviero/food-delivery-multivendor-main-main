@@ -12,6 +12,14 @@ complementos de productos, horarios programados y la gestión completa de ticket
 todavía requieren integración. El inicio de sesión con Google funciona para
 cuentas de negocio ya registradas; aún no crea negocios nuevos.
 
+El despacho del administrador consulta los pedidos multivendedor existentes,
+pero sus acciones de asignación de repartidor y cambio de estado todavía no
+están conectadas al backend local. El panel permite crear y editar zonas;
+eliminar zonas todavía requiere integración. La gestión de
+pedidos y asignación existente del portal de negocios es independiente.
+El panel puede consultar repartidores vinculados a negocios multivendedor; la
+gestión de personal del administrador todavía no está implementada.
+
 ## Requisitos
 
 - Python 3.12
@@ -87,6 +95,83 @@ portal muestra un error claro al usar Google.
 
 ## Conectar las apps
 
+### Mapa de tarifas de taxi
+
+En Administrador > Taxi > Tarifas, el mapa permite guardar el centro fijo del
+radio base y dibujar tramos. Cambia el tamaño del radio en Configuración general.
+Cuando hay centro, la tarifa base se aplica si recogida y destino están dentro
+del círculo; sin centro se conserva la regla anterior de distancia entre puntos.
+El radio de búsqueda de taxistas y la distancia máxima de viaje son independientes.
+
+Para un tramo, dibuja primero la carretera del inicio al final y después una
+zona cerrada que la rodee. Configura la tarifa por pasajero en cada sentido.
+Las líneas se dibujan manualmente y no se ajustan automáticamente a calles:
+el sistema usa la zona y la posición más cercana sobre la línea para decidir
+el sentido, no calcula la ruta real por carretera. Revisa los dibujos antes de
+activarlos. Si coinciden varios tramos, no se puede determinar el sentido o
+falta la tarifa de ese sentido, se bloquea la solicitud y se pide confirmar
+la tarifa con el negocio. Las tarifas entre lugares existentes se usan si
+ningún tramo coincide; los viajes fuera del radio sin tarifa configurada usan
+la tarifa larga estimada.
+
+### Tipos de taxi y preferencias
+
+La migracion `taxi.0002` agrega los tipos iniciales «Carro normal» y «Carro
+amplio». Un administrador puede editarlos o desactivarlos en Taxi > Tipos de
+carro. Los conductores ya creados deben elegir su tipo en la pestaña Taxi de la
+app, indicar accesibilidad y activar las modalidades que ofrecen. Hasta que
+seleccionen un tipo no apareceran en busquedas que exijan uno; los viajes
+privados estan desactivados para conductores existentes hasta que los activen.
+
+El cliente puede pedir un tipo, accesibilidad para silla de ruedas y viaje
+compartido o privado. Si no hay conductores se ofrecen opciones disponibles
+con la misma exigencia de accesibilidad; el cliente debe elegir y confirmar
+otra solicitud. Un viaje privado reserva los asientos libres del vehiculo y
+se cobra con la misma tarifa por pasajero. La disponibilidad puede cambiar
+entre consultar las opciones y solicitar el viaje.
+En la pantalla de destino, el mapa y el contador filtran por pasajeros, tipo
+de carro, accesibilidad y modalidad seleccionados. El numero en cada taxi
+indica asientos libres; verlo no garantiza que acepte la solicitud.
+
+Las preferencias de accesibilidad son declaradas por el conductor y no
+sustituyen una verificacion administrativa. Los viajes de pasajeros en moto
+aun no estan implementados.
+
+### Registro de prueba para conductores y repartidores
+
+El registro esta deshabilitado por defecto. Exclusivamente para pruebas
+locales con **datos e imagenes ficticios**, configura
+`DRIVER_REGISTRATION_TEST_MODE=true` junto con `DJANGO_DEBUG=true` en el
+entorno del backend y reinicialo. Nunca subas documentos reales: aun no existe
+aviso de privacidad aprobado ni almacenamiento de produccion apropiado.
+Aplica las migraciones pendientes solo despues de respaldar la base.
+Para probar desde esta computadora, inicia el backend y usa la opcion 9 o L
+del lanzador para abrir la app de repartidor en el navegador. Estas opciones
+conectan la app al backend local. Si ya tenias la app web abierta con otra
+configuracion de API, deten su servidor Expo y vuelve a iniciarla.
+
+Desde la app multivendedor se puede solicitar taxi o reparto; una cuenta
+existente de repartidor puede solicitar el otro servicio. Las solicitudes se
+revisan en Administrador > Taxi > Solicitudes. Una cuenta nueva no puede
+iniciar sesion hasta ser aprobada; las cuentas existentes conservan sus
+permisos previos. Los repartidores de plataforma aprobados pueden recibir
+pedidos multivendedor, sin modificar la asignacion monovendedor. La aprobacion
+es una prueba del flujo, no una acreditacion de requisitos legales.
+
+Un conductor puede registrar un carro para taxi y una moto para reparto. Si
+su perfil de reparto pertenece a un negocio, el vehiculo de reparto solicitado
+debe coincidir con el perfil existente. Todavia no se coordinan los despachos
+de taxi y reparto para impedir asignaciones simultaneas: no operar ambos
+servicios a la vez hasta implementar y verificar esa coordinacion.
+
+Las tres imagenes JPG/PNG de prueba (maximo 256 KB cada una) se guardan en la
+base de datos, no en archivos publicos, y solo un administrador autenticado
+puede consultarlas. El plazo configurado es de diez años desde la solicitud;
+el comando `python manage.py purge_driver_application_documents` elimina
+copias vencidas. Debe programarse externamente para ejecutarse periodicamente:
+no hay un planificador automatico en esta aplicacion. La retencion, copias de
+seguridad y politica de privacidad deben revisarse antes de usar datos reales.
+
 Los seis módulos tienen un `.env.local` ignorado por Git que apunta a
 `http://127.0.0.1:8000`. Ya puedes abrirlos con el lanzador de la raíz después
 de iniciar el backend. Si pruebas Expo en un teléfono, reemplaza `127.0.0.1`
@@ -145,6 +230,32 @@ Google es opcional; requiere configurar un Client ID propio. Las contraseñas
 del portal se guardan con hash. Antes de exponer el registro a producción,
 habilita verificación/validación del negocio y configura un proveedor de pagos
 si no deseas aceptar únicamente efectivo.
+
+## Editor visual multivendedor
+
+El administrador puede abrir `/visual-editor` en el panel multivendedor con su
+sesión habitual. Permite editar banners, tipos y categorías, y asignar varios
+tipos y categorías a cada negocio. Los cambios se guardan al pulsar Guardar;
+la vista previa es ilustrativa. El panel anterior sigue disponible.
+
+En `/visual-editor/appearance` se puede editar el nombre y el logotipo de la
+plataforma, y opcionalmente reemplazar el pie compartido con secciones y
+enlaces. Esta configuración solo se aplica al modo multivendedor. Para usarla
+es necesaria la migración `0015_multivendorappearance`; no reorganiza ni
+permite editar todavía todas las secciones de las demás páginas.
+
+Instala las dependencias actualizadas y aplica las migraciones antes de usarlo.
+La migración separa los banners existentes: conserva una copia para
+singlevendedor y otra para multivendedor, sin establecer aislamiento completo
+entre tiendas singlevendedor.
+
+Las imágenes PNG, JPEG y WebP de hasta 5 MB se guardan en `backend/media` por
+defecto (se puede cambiar con `DJANGO_MEDIA_ROOT`). En desarrollo Django sirve
+`/media/`; con `DJANGO_DEBUG=false` hay que configurar el servidor web para
+servir esa ruta desde el directorio persistente y respaldarlo junto con la base
+de datos. La URL del backend configurada en el panel y la web debe ser
+accesible desde los dispositivos clientes. Añade el origen del panel a
+`DJANGO_CORS_ALLOWED_ORIGINS` si CORS no está abierto en desarrollo.
 
 ## Comprobaciones
 

@@ -5,6 +5,8 @@ import { FlatList, KeyboardAvoidingView, Platform, SafeAreaView } from "react-na
 // Components
 import ProfileHeader from "../../screen-components/profile/header";
 import ProfileMain from "../../screen-components/profile/view/main";
+import LogoutButton from "../../screen-components/home/logout-button";
+import RegistrationLink from "../../screen-components/home/registration-link";
 
 // Types & Interfaces
 import { useApptheme } from "@/lib/context/global/theme.context";
@@ -33,6 +35,8 @@ export default function ComponentName() {
             isFormOpened={isFormOpened}
             setIsFormOpened={setIsFormOpened}
           />,
+          <RegistrationLink />,
+          <LogoutButton />,
         ]}
         renderItem={(item) => {
           return item.item;

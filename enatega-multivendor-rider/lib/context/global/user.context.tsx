@@ -83,7 +83,7 @@ export const UserProvider = ({ children }: IUserProviderProps) => {
   } = useQuery(RIDER_PROFILE, {
     fetchPolicy: "cache-and-network",
     nextFetchPolicy: "cache-first",
-    skip: !userId,
+    skip: !isAuthReady || !token || !userId,
     variables: {
       id: userId,
     },
@@ -103,8 +103,8 @@ export const UserProvider = ({ children }: IUserProviderProps) => {
     // cache-first, which could serve stale order lists.
     fetchPolicy: "cache-and-network",
     notifyOnNetworkStatusChange: true,
-    pollInterval: isSingleVendor ? 0 : 30000,
-    skip: !userId,
+    pollInterval: 30000,
+    skip: !isAuthReady || !token || !userId,
     variables: isSingleVendor ? {limit: 50, offset: 0} : {userId},
   });
   const loadMoreAssigned = useCallback(async () => {

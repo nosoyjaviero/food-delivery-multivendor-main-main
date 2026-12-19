@@ -69,7 +69,7 @@ import { onUseLocalStorage } from "@/lib/utils/methods/local-storage";
 export default function StoreDetailsScreen() {
   const t = useTranslations();
   // Access the UserContext via our custom hook
-  const { cart, transformCartWithFoodInfo, updateCart, profile } = useUser();
+  const { profile } = useUser();
 
   // Params
   const { id, slug }: { id: string; slug: string } = useParams();
@@ -122,16 +122,6 @@ export default function StoreDetailsScreen() {
     const dir = document.documentElement.getAttribute("dir");
     setDirection(dir === "rtl" ? "rtl" : "ltr");
   }, []);
-
-  // Transform cart items when restaurant data is loaded
-  useEffect(() => {
-    if (data?.restaurant && cart.length > 0) {
-      const transformedCart = transformCartWithFoodInfo(cart, data.restaurant);
-      if (JSON.stringify(transformedCart) !== JSON.stringify(cart)) {
-        updateCart(transformedCart);
-      }
-    }
-  }, [data?.restaurant, cart.length, transformCartWithFoodInfo, updateCart]);
 
   useEffect(() => {
     if (profile?.favourite) {
@@ -505,6 +495,8 @@ export default function StoreDetailsScreen() {
     isAvailable: data?.restaurant?.isAvailable ?? true,
     openingTimes: data?.restaurant?.openingTimes ?? [],
     isActive: data?.restaurant?.isActive ?? true,
+    openingOverride: data?.restaurant?.openingOverride,
+    openingOverrideUntil: data?.restaurant?.openingOverrideUntil,
   };
 
   const isOpen = isRestaurantOpen(restaurantInfo);
@@ -520,6 +512,9 @@ export default function StoreDetailsScreen() {
     address: data?.restaurant?.address ?? "N/A",
     location: data?.restaurant?.location ?? "N/A",
     isAvailable: data?.restaurant?.isAvailable ?? true,
+    isActive: data?.restaurant?.isActive,
+    openingOverride: data?.restaurant?.openingOverride,
+    openingOverrideUntil: data?.restaurant?.openingOverrideUntil,
     openingTimes: data?.restaurant?.openingTimes ?? [],
     description: data?.restaurant?.description ?? t("restaurant_modal_label"),
   };
@@ -915,7 +910,7 @@ export default function StoreDetailsScreen() {
 
                                 <div className="flex items-center gap-2">
                                   <span className="text-secondary-color dark:text-primary-color text-lg font-semibold">
-                                    {CURRENCY_SYMBOL} {meal.variations[0].price}
+                                    {CURRENCY_SYMBOL} {meal.variations[0].discountedUnitPrice ?? meal.variations[0].price}
                                   </span>
                                 </div>
                               </div>

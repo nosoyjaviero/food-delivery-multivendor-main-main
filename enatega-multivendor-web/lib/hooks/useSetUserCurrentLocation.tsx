@@ -8,7 +8,7 @@ import useToast from "./useToast";
 import { useUserAddress } from "../context/address/address.context";
 
 // Types
-import { LocationNameSpace } from "../utils/types/location";
+import { ILocation } from "../utils/interfaces";
 import { onUseLocalStorage } from "../utils/methods/local-storage";
 import { USER_CURRENT_LOCATION_LS_KEY } from "../utils/constants";
 
@@ -20,10 +20,10 @@ export default function useSetUserCurrentLocation() {
   const { getAddress } = useGeocoding();
   const { setUserAddress } = useUserAddress();
 
-  const onSetUserLocation: LocationNameSpace.LocationCallback = async (
-    error,
-    currrent_location
-  ) => {
+  const onSetUserLocation = async (
+    error: string | null,
+    currentLocation?: ILocation
+  ): Promise<boolean> => {
     try {
       setIsLocationFetching(true);
       if (error) {
@@ -31,74 +31,60 @@ export default function useSetUserCurrentLocation() {
         showToast({
           type: "info",
           title: "Ensure Current location for delivery",
-          message: ``,
+          message: error,
         });
-        return;
+        return false;
       }
-      if (!currrent_location) {
+      if (!currentLocation) {
         setIsLocationFetching(false);
         showToast({
           type: "info",
           title: "Ensure Current location for delivery",
-          message: `ABCCCC`,
+          message: "Current location is unavailable.",
         });
-        return;
+        return false;
       }
 
-      // Fetch the address using the geocoding hook
-      const { formattedAddress } = await getAddress(
-        currrent_location.latitude,
-        currrent_location.longitude
+      const { formattedAddress } = currentLocation.deliveryAddress
+        ? { formattedAddress: currentLocation.deliveryAddress }
+        : await getAddress(
+            currentLocation.latitude,
+            currentLocation.longitude,
+          );
+      if (!formattedAddress) {
+        throw new Error("No address found for these coordinates.");
+      }
+
+      setIsLocationFetching(false);
+      const address = {
+        label: "Home",
+        location: {
+          coordinates: [
+            currentLocation.longitude,
+            currentLocation.latitude,
+          ] as [number, number],
+        },
+        _id: "",
+        deliveryAddress: formattedAddress,
+      };
+      onUseLocalStorage(
+        "save",
+        USER_CURRENT_LOCATION_LS_KEY,
+        JSON.stringify(address),
       );
-
-      let address = formattedAddress || "Unknown Address";
-
-      // if (address.length > 21) {
-      //   address = address.substring(0, 21) + "...";
-      // }
-
-      if (error) {
-        showToast({
-          type: "error",
-          title: "Current Location",
-          message: `Error fetching current location - ${error}`,
-        });
-        // navigation.navigate("SelectLocation");
-        setIsLocationFetching(false);
-      } else {
-        setIsLocationFetching(false);
-        onUseLocalStorage(
-          "save",
-          USER_CURRENT_LOCATION_LS_KEY,
-          JSON.stringify({
-            label: "Home",
-            location: {
-              coordinates: [
-                currrent_location.longitude,
-                currrent_location.latitude,
-              ],
-            },
-            _id: "",
-
-            deliveryAddress: address,
-          })
-        );
-        setUserAddress({
-          label: "Home",
-          location: {
-            coordinates: [
-              currrent_location.longitude,
-              currrent_location.latitude,
-            ],
-          },
-          _id: "",
-
-          deliveryAddress: address,
-        });
-      }
+      setUserAddress(address);
+      return true;
     } catch (fetchError) {
       setIsLocationFetching(false);
-      console.error("Error fetching address using Google Maps API");
+      showToast({
+        type: "error",
+        title: "Current location",
+        message:
+          fetchError instanceof Error
+            ? fetchError.message
+            : "Unable to resolve the current address.",
+      });
+      return false;
     }
   };
 

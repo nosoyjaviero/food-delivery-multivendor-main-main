@@ -23,6 +23,9 @@ export interface IRestaurantInfo {
   address?: string;
   location?: ICoordinates;
   isAvailable?: boolean;
+  isActive?: boolean;
+  openingOverride?: boolean | null;
+  openingOverrideUntil?: string | null;
   openingTimes: IOpeningTime[];
   description: string;
   deliveryTime: String;

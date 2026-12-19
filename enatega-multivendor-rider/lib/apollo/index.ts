@@ -186,16 +186,19 @@ export default function setupApollo({
   const request = async (operation: Operation) => {
     const token = await getSecureItem(tokenKey);
     const locale = (await AsyncStorage.getItem("lang")) || "en";
+    const {
+      ["x-skip-public-auth"]: skipPublicAuth,
+      ["x-skip-user-auth"]: skipUserAuth,
+      ...operationHeaders
+    } = operation.getContext().headers ?? {};
     const headers: Record<string, string> = {
-      authorization: token ? `Bearer ${token}` : "",
+      authorization: token && !skipUserAuth ? `Bearer ${token}` : "",
       "x-platform": Platform.OS,
       "accept-language": locale,
       "user-agent": RIDER_PUBLIC_ACCESS_USER_AGENT,
-      ...operation.getContext().headers,
+      ...operationHeaders,
     };
 
-    const skipPublicAuth =
-      operation.getContext().headers?.["x-skip-public-auth"];
     if (PUBLIC_ACCESS_REQUIRED && !skipPublicAuth) {
       const publicToken = await PublicAccessTokenService.getToken(client);
       headers["bop-auth"] = publicToken ? `Bearer ${publicToken}` : "";

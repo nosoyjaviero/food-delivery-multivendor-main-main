@@ -1,5 +1,6 @@
 /* eslint-disable @typescript-eslint/no-require-imports */
 import AsyncStorage from "@react-native-async-storage/async-storage";
+import { Platform } from "react-native";
 
 type SecureStoreModule = {
   isAvailableAsync: () => Promise<boolean>;
@@ -41,6 +42,11 @@ export const getSecureItem = async (
   key: string,
   legacyKey = key,
 ): Promise<string | null> => {
+  if (Platform.OS === "web") {
+    if (typeof window === "undefined") return null;
+    return window.localStorage.getItem(key) ?? window.localStorage.getItem(legacyKey);
+  }
+
   const secureStoreAvailable = await isSecureStoreAvailable();
   const secureStore = secureStoreAvailable ? getSecureStore() : null;
 
@@ -65,6 +71,15 @@ export const setSecureItem = async (
   value: string,
   legacyKey = key,
 ): Promise<void> => {
+  if (Platform.OS === "web") {
+    if (typeof window === "undefined") {
+      throw new Error("Browser storage is unavailable outside the browser.");
+    }
+    window.localStorage.setItem(key, value);
+    if (legacyKey !== key) window.localStorage.removeItem(legacyKey);
+    return;
+  }
+
   const secureStoreAvailable = await isSecureStoreAvailable();
   const secureStore = secureStoreAvailable ? getSecureStore() : null;
 
@@ -86,6 +101,15 @@ export const removeSecureItem = async (
   key: string,
   legacyKey = key,
 ): Promise<void> => {
+  if (Platform.OS === "web") {
+    if (typeof window === "undefined") {
+      throw new Error("Browser storage is unavailable outside the browser.");
+    }
+    window.localStorage.removeItem(key);
+    if (legacyKey !== key) window.localStorage.removeItem(legacyKey);
+    return;
+  }
+
   const secureStoreAvailable = await isSecureStoreAvailable();
   const secureStore = secureStoreAvailable ? getSecureStore() : null;
 

@@ -13,6 +13,8 @@ movil y el de una aplicacion web.
 - **Internet** inicia solo el modulo elegido y el backend local. Si falta
   `cloudflared`, intenta instalarlo con WinGet y, si WinGet no esta disponible,
   descarga la version oficial y verifica su firma digital antes de usarla.
+- En modo **Local** puedes iniciar varias opciones y dejarlas abiertas a la vez;
+  cada servidor web usa su puerto y ventana independientes.
 - Para una app movil se usa Expo Tunnel para distribuir el paquete de desarrollo
   y Cloudflare Tunnel para que la app alcance la API local.
 - Para una app web se crean dos URLs temporales: una para la pagina y otra para
@@ -20,8 +22,13 @@ movil y el de una aplicacion web.
 - La opcion `J` sigue siendo un acceso directo para iniciar remotamente Rider.
   La opcion `7` tambien permite publicar solo la API.
 
-La automatizacion inicia **una app remota a la vez**. No publica todos los
-modulos juntos.
+Para abrir varias aplicaciones remotas juntas, elige `M` y escribe sus opciones
+separadas por comas, por ejemplo `1,I,K`. Compartiran una sola API temporal;
+cada pagina web tendra su propia URL. Los paneles administrativos requieren
+confirmacion antes de publicarse. Para las opciones `1` e `I`, tambien puedes
+iniciar ambas webs respondiendo que si cuando lo pregunte el lanzador.
+Selecciona todas las apps remotas al iniciar la sesion: no es posible añadir
+otra posteriormente sin cerrarla y volver a iniciarla.
 
 ## Como llega una persona a la app
 
@@ -82,6 +89,16 @@ Internet, el enlace publico es distinto y temporal.
 | `I` | Web de pedidos monovendedor | `http://localhost:3003` | URL web de Cloudflare + API |
 | `J` | Acceso directo de Rider | Expo, puerto `8087` | Rider Android por Expo Tunnel + API |
 | `K` | Portal de negocios | `http://localhost:3004` | URL web de Cloudflare + API |
+| `L` | Web de repartidor (React) | `http://localhost:8089` | URL web de Cloudflare + API |
+
+La opcion `L` abre la app de repartidor React en el navegador. Elige Local o
+Internet; el modo Internet publica temporalmente la web y la API para que el
+repartidor pueda aceptar pedidos, recibir avisos en el navegador y compartir
+su ubicación durante una entrega activa. Los avisos requieren permiso y la web
+abierta; la ubicación en tiempo real requiere permiso de ubicación y funciona
+mientras la web está en primer plano. Para avisos con la web cerrada se necesita
+configurar Web Push y un servicio permanente. Mantén abiertas las ventanas del
+lanzador, Expo, Django y Cloudflare mientras se use el enlace temporal.
 
 El portal de negocios permite registrar un negocio monovendedor o
 multivendedor, administrar su catálogo/ofertas, atender pedidos, administrar
@@ -91,6 +108,48 @@ elige Local o Internet. Para arrancarlo manualmente, configura
 del backend; en Internet usa la URL HTTPS temporal que imprime el lanzador.
 Para una URL propia, configura también ese dominio en
 `DJANGO_CORS_ALLOWED_ORIGINS` del backend.
+
+### Abrir o cerrar un restaurante
+
+1. Inicia el backend (`7`), la web multivendedor (`1`) y el portal de negocios
+   (`K`). Inicia sesión en el portal con la cuenta del negocio correspondiente,
+   o registra un negocio en modo multivendedor.
+2. En **Configuración > Horario de atención**, agrega uno o más intervalos para cada día que
+   atenderás. Un día sin intervalos no inicia atención, aunque puede continuar
+   un turno nocturno del día anterior. El horario usa la hora de Costa Rica. Si
+   el cierre es anterior a la apertura, el intervalo termina al día siguiente.
+   La apertura y el cierre deben ser diferentes.
+3. Pulsa **Guardar configuración** y selecciona **Seguir horario**. El
+   restaurante aparece abierto si está activo y la hora actual está dentro de
+   un intervalo. El servidor también rechaza pedidos nuevos mientras está cerrado.
+4. Usa **Abrir ahora** o **Cerrar ahora** para cambiar el estado inmediatamente
+   sin modificar el horario. El cambio dura hasta la siguiente apertura o cierre
+   programado. Si no existe un próximo cambio, permanece hasta que elijas
+   **Seguir horario**. Cambiar y guardar el horario también cancela el estado
+   manual. Recarga la web de pedidos para consultar el nuevo estado.
+   Cerrar no cancela los pedidos existentes.
+
+Los restaurantes nuevos no tienen horario hasta que lo configures. El portal
+solo modifica el negocio asociado a la cuenta: algunos restaurantes de
+demostración pueden no tener un negocio asociado y no pueden recibir pedidos
+hasta que se les asigne uno. Si se indica que el restaurante está desactivado,
+solicita al administrador que lo active. Es necesario reiniciar el backend
+después de actualizar el código; en Windows debe estar instalada la dependencia
+`tzdata` indicada en `backend/requirements.txt`.
+
+### Probar el carrito y la entrega
+
+En la web multivendedor, agrega productos y revisa el subtotal; al cambiar la
+cantidad debe actualizarse. En el pago, pulsa **Seleccionar o cambiar dirección
+de entrega**, añade una dirección y pulsa o arrastra el marcador del mapa. Si
+no se encuentra el nombre automáticamente, escríbelo antes de guardar. La
+selección se confirma al guardar la dirección o elegir una guardada.
+
+La tarifa de entrega es fija y se configura en el portal de negocios; si no hay
+una tarifa propia se usa la tarifa general. El impuesto se calcula sobre los
+productos. Si la ubicación del negocio no está configurada, no se muestra una
+ruta ni se inventa una distancia: un administrador debe configurar sus
+coordenadas reales. Reinicia el backend tras actualizar estos cambios.
 
 Las opciones `B`, `C`, `D` y `H` siguen generando APKs locales; `E` sigue siendo
 la limpieza segura. No crean tuneles ni preguntan el modo de acceso.
@@ -127,9 +186,9 @@ implementar esas operaciones. El detalle esta en
 4. Espera a que Django y la app indiquen que estan listos. Para Android, instala
    el APK development build y escanea el QR de Expo. Para web, abre o comparte
    la URL de la app que imprime el lanzador.
-5. Mantén abierta la ventana del lanzador y las ventanas de Django y la app.
+5. Mantén abierta la ventana de Internet y las ventanas de Django y las apps.
    La PC debe permanecer encendida, conectada a Internet y sin suspenderse.
-6. Al terminar, presiona Enter en la ventana del lanzador para cerrar los
+6. Al terminar, presiona Enter en la ventana de Internet para cerrar los
    tuneles. Detén Django y la app con `Ctrl+C` en sus ventanas.
 
 Si el puerto `8000` esta ocupado por el backend local de este repositorio, el
@@ -150,7 +209,7 @@ Para cada sesion remota, el lanzador:
 - configura las variables `NEXT_PUBLIC_*` o `EXPO_PUBLIC_*` de la app hija;
 - conserva las URLs de los tuneles solo en los procesos de esa sesion; no cambia
   `.env`, `.env.local` ni los valores que usa el modo local;
-- no publica PostgreSQL ni inicia otras apps o paneles.
+- no publica PostgreSQL ni inicia apps o paneles que no se hayan seleccionado.
 
 El tunel conecta a `127.0.0.1` de esta PC. No se necesita abrir puertos en el
 router ni exponer el puerto `5432` de PostgreSQL.

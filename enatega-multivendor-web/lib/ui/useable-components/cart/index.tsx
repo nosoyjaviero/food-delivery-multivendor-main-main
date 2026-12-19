@@ -4,8 +4,6 @@ import React, { useState } from "react";
 import { useRouter } from "next/navigation";
 import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
 import { faPlus, faMinus } from "@fortawesome/free-solid-svg-icons";
-import { useQuery, useApolloClient } from "@apollo/client";
-import { RELATED_ITEMS, FOOD } from "@/lib/api/graphql";
 
 // Hooks
 import useUser from "@/lib/hooks/useUser";
@@ -17,6 +15,7 @@ import { IFood } from "@/lib/utils/interfaces";
 import { isRestaurantOpen } from "@/lib/utils/constants/isRestaurantOpen";
 import { Dialog } from "primereact/dialog";
 import FoodItemDetail from "../item-detail";
+import { onUseLocalStorage } from "@/lib/utils/methods/local-storage";
 
 interface CartProps {
   onClose?: () => void;
@@ -40,51 +39,24 @@ export default function Cart({ onClose }: CartProps) {
   const [showDialog, setShowDialog] = useState<IFood | null>(null);
 
   // retrieve cart-product-store-slug and id from local storage rather than useParams
-  const slug = localStorage.getItem("cart-product-store-slug") || "";
-  const id = localStorage.getItem("cart-product-store-id") || "";
+  const slug = onUseLocalStorage("get", "cart-product-store-slug") || "";
+  const id = restaurantId || onUseLocalStorage("get", "cart-product-store-id") || "";
 
   const { data } = useRestaurant(id, decodeURIComponent(slug));
 
   const router = useRouter();
   const t = useTranslations();
-  const client = useApolloClient();
-  const shopType = localStorage.getItem("currentShopType");
+  const shopType = onUseLocalStorage("get", "currentShopType");
 
   // Format subtotal for display
   const formattedSubtotal =
-    cartCount > 0
+    cartCount > 0 && cart.every((item) => item.price != null && Number.isFinite(Number(item.price)))
       ? `${CURRENCY_SYMBOL}${calculateSubtotal()}`
-      : `${CURRENCY_SYMBOL}0`;
-
-  // Get first item's ID for related items query (if cart is not empty)
-  const firstCartItemId = cart.length > 0 ? cart[0]._id : null;
-  // Fetch related items
-  const { data: relatedItemsData } = useQuery(RELATED_ITEMS, {
-    variables: {
-      itemId: firstCartItemId || "",
-      restaurantId: restaurantId || "",
-    },
-    skip: !firstCartItemId || !restaurantId,
-  });
+      : cartCount > 0 ? t("not_available_label") : `${CURRENCY_SYMBOL}0`;
 
   const handleClearCart = async () => {
     await clearCart();
   };
-  // Handle adding related item to cart
-  // const handleAddRelatedItem = (id: string) => {
-  //   // Use Apollo Client to read the food fragment
-  //   const food = client.readFragment({
-  //     id: `Food:${id}`,
-  //     fragment: FOOD,
-  //   });
-
-  //   if (food) {
-  //     // Assuming first variation for simplicity
-  //     const variation = food.variations[0];
-  //     addItem(food?.image, food._id, variation._id, restaurantId || "");
-  //   }
-  // };
-
   // Empty cart state
   if (cart.length === 0) {
     return (
@@ -125,7 +97,10 @@ export default function Cart({ onClose }: CartProps) {
   };
 
   // Slice related items to max 3
-  const slicedRelatedItems = (relatedItemsData?.relatedItems || []).slice(0, 3);
+  const slicedRelatedItems: IFood[] = (data?.restaurant?.categories ?? [])
+    .flatMap((category: { foods: IFood[] }) => category.foods ?? [])
+    .filter((food: IFood) => !cart.some((item) => item._id === food._id) && food.variations?.length)
+    .slice(0, 3);
   const handleOpenFoodModal = async (food: IFood) => {
     if (food.isOutOfStock) return;
 
@@ -151,6 +126,8 @@ export default function Cart({ onClose }: CartProps) {
     isAvailable: data?.restaurant?.isAvailable ?? true,
     openingTimes: data?.restaurant?.openingTimes ?? [],
     isActive: data?.restaurant?.isActive ?? true,
+    openingOverride: data?.restaurant?.openingOverride,
+    openingOverrideUntil: data?.restaurant?.openingOverrideUntil,
   };
 
   const handleCloseFoodModal = () => {
@@ -194,8 +171,15 @@ export default function Cart({ onClose }: CartProps) {
                       </h3>
                       <p className="text-secondary-color font-semibold text-sm">
                         {CURRENCY_SYMBOL}
-                        {item.price || 0}
+                        {item.price != null && Number.isFinite(Number(item.price))
+                          ? (Number(item.price) * item.quantity).toFixed(2)
+                          : t("not_available_label")}
                       </p>
+                      {item.quantity > 1 && item.price != null && Number.isFinite(Number(item.price)) && (
+                        <p className="text-xs text-gray-500">
+                          {item.quantity} × {CURRENCY_SYMBOL}{Number(item.price).toFixed(2)}
+                        </p>
+                      )}
                     </div>
                   </div>
                   {item.optionTitles && item.optionTitles.length > 0 && (
@@ -250,17 +234,10 @@ export default function Cart({ onClose }: CartProps) {
                 {t("recommended_for_you_label")}
               </h2>
               <div className="flex flex-wrap gap-3">
-                {slicedRelatedItems.map((id: string) => {
-                  // Read the food fragment using Apollo Client
-                  const food = client.readFragment({
-                    id: `Food:${id}`,
-                    fragment: FOOD,
-                  });
-
-                  if (!food) return null;
+                {slicedRelatedItems.map((food) => {
                   return (
                     <div
-                      key={id}
+                      key={food._id}
                       // onClick={() => handleAddRelatedItem(id)}
                       onClick={() => handleOpenFoodModal(food)}
                       className="flex-grow basis-[calc(50%-0.75rem)] bg-white dark:bg-gray-800 rounded-lg overflow-hidden relative 
@@ -281,7 +258,7 @@ export default function Cart({ onClose }: CartProps) {
                         </p>
                         <p className="text-secondary-color text-sm font-semibold">
                           {CURRENCY_SYMBOL}
-                          {food.variations[0].price}
+                          {food.variations[0].discountedUnitPrice ?? food.variations[0].price}
                         </p>
                       </div>
                     </div>
@@ -372,8 +349,9 @@ export default function Cart({ onClose }: CartProps) {
         {showDialog && (
           <FoodItemDetail
             foodItem={showDialog}
-            addons={data?.restaurant?.addons}
-            options={data?.restaurant?.options}
+            addons={data?.restaurant?.addons ?? []}
+            options={data?.restaurant?.options ?? []}
+            restaurant={data?.restaurant}
             onClose={handleCloseFoodModal}
             isRecommendedProduct={true}
           />

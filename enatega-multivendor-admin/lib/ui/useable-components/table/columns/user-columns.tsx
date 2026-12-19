@@ -6,6 +6,7 @@ import { IUserResponse } from '@/lib/utils/interfaces/users.interface';
 import { faUser } from '@fortawesome/free-solid-svg-icons';
 import { FontAwesomeIcon } from '@fortawesome/react-fontawesome';
 import { useTranslations } from 'next-intl';
+import { parseUserDate } from '@/lib/utils/methods/user-date';
 
 export const USERS_TABLE_COLUMNS = (openMenuId?: string | null, setOpenMenuId?: (id: string | null) => void) => {
   // Hooks
@@ -34,12 +35,12 @@ export const USERS_TABLE_COLUMNS = (openMenuId?: string | null, setOpenMenuId?: 
       headerName: t('registration_method'),
       propertyName: 'userType',
       body: (user: IUserResponse) => {
-        const userType = user.userType || 'default';
+        const userType = user.userType?.toLowerCase();
         const formattedUserType = {
           google: 'Google',
           apple: 'Apple',
           default: 'Manual'
-        }[userType];
+        }[userType ?? ''] ?? '—';
         return <div className="flex items-center gap-2">{formattedUserType}</div>;
       },
     },
@@ -47,21 +48,21 @@ export const USERS_TABLE_COLUMNS = (openMenuId?: string | null, setOpenMenuId?: 
       headerName: t('account_status'),
       propertyName: 'status',
       body: (user: IUserResponse) => {
-        const status = user.status || 'active';
+        const status = user.status?.toLowerCase();
         const formattedStatus = {
-          active: 'Active',
+          active: t('UserActiveStatus'),
+          inactive: t('UserInactiveStatus'),
           blocked: 'Blocked',
           deactivate: 'Deactivated'
-        }[status];
+        }[status ?? ''] ?? '—';
         return <div className="flex items-center gap-2">{formattedStatus}</div>;
       },
     },
     {
       headerName: t('last_login'), propertyName: 'lastLogin',
       body: (user: IUserResponse) => {
-        if (!user.lastLogin) return <div className="text-gray-400">—</div>;
-
-        const date = new Date(user.lastLogin);
+        const date = parseUserDate(user.lastLogin);
+        if (!date) return <div className="text-gray-400">—</div>;
 
         // Format date and time
         const formattedDate = date.toLocaleDateString('en-GB', {
@@ -87,9 +88,7 @@ export const USERS_TABLE_COLUMNS = (openMenuId?: string | null, setOpenMenuId?: 
       headerName: t('Created At'),
       propertyName: 'createdAt',
       body: (user: IUserResponse) => {
-        const formattedDate = new Date(
-          Number(user.createdAt)
-        ).toLocaleDateString('en-GB');
+        const formattedDate = parseUserDate(user.createdAt)?.toLocaleDateString('en-GB') ?? '—';
         return <div className="flex items-center gap-2">{formattedDate}</div>;
       },
     },

@@ -3,6 +3,18 @@
 Use this guide when preparing a client deployment of the customer, rider,
 store, or web app.
 
+## Business storefront domains (preparation only)
+
+The backend can register a domain for a business after applying its migrations:
+
+```shell
+python manage.py configure_storefront_domain --business-id 1 --hostname localhost
+```
+
+Registered domains are inactive. Domain-based routing, isolated customer
+accounts and tenant-scoped orders are not yet implemented; registering a
+domain does not activate a storefront or provide isolation.
+
 ## 1. Choose the client's mode
 
 | Client requirement | Configuration value | Result                                                                  |

@@ -4,7 +4,13 @@ const allowedDevOrigins = (process.env.ENATEGA_NEXT_ALLOWED_DEV_ORIGINS || "")
   .map((origin) => origin.trim())
   .filter(Boolean);
 
-const nextConfig = {};
+const nextConfig = {
+  experimental: {
+    outputFileTracingIncludes: {
+      "/api/maplibre-worker": ["./node_modules/maplibre-gl/dist/maplibre-gl-worker.mjs"],
+    },
+  },
+};
 if (allowedDevOrigins.length) {
   nextConfig.allowedDevOrigins = allowedDevOrigins;
 }

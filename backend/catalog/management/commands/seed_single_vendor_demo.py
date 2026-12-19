@@ -138,6 +138,7 @@ class Command(BaseCommand):
 
         Banner.objects.get_or_create(
             title="Welcome to Enatega",
+            storefront=Banner.Storefront.SINGLE,
             defaults={
                 "description": "Fresh food, made for you.",
                 "file": "https://placehold.co/1600x420/png?text=Fresh+food,+made+for+you",

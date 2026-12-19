@@ -18,13 +18,18 @@ export default function ShopTypeScreenHeader({
     <div className="sticky top-0 z-10 w-full flex-shrink-0 bg-white dark:bg-dark-950 p-3 shadow-sm">
       <div className="flex w-full justify-between">
         <HeaderText text={t('ShopType')} />
-        <TextIconClickable
-          className="rounded border-gray-300 border dark:border-dark-600 bg-black text-white sm:w-auto"
-          icon={faAdd}
-          iconStyles={{ color: 'white' }}
-          onClick={handleButtonClick}
-          title={t('AddShopType')}
-        />
+        <div className="flex items-center gap-3">
+          <a href="/visual-editor" className="rounded border border-gray-300 px-4 py-2 text-sm">
+            {t('VisualEditor.openEditor')} ↗
+          </a>
+          <TextIconClickable
+            className="rounded border-gray-300 border dark:border-dark-600 bg-black text-white sm:w-auto"
+            icon={faAdd}
+            iconStyles={{ color: 'white' }}
+            onClick={handleButtonClick}
+            title={t('AddShopType')}
+          />
+        </div>
       </div>
     </div>
   );

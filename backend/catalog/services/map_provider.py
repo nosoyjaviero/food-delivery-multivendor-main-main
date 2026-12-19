@@ -200,6 +200,7 @@ def reverse_geocode(latitude, longitude, language="en"):
             "lon": longitude,
             "format": "jsonv2",
             "addressdetails": 1,
+            "zoom": 18,
             "accept-language": language,
         }
     )
@@ -232,14 +233,25 @@ def reverse_geocode(latitude, longitude, language="en"):
         for part in (road, house_number)
         if isinstance(part, str) and part.strip()
     )
-    locality = next(
-        (
-            address.get(key)
-            for key in ("neighbourhood", "suburb", "city_district")
-            if isinstance(address.get(key), str) and address.get(key)
-        ),
-        None,
-    )
+    localities = []
+    seen_localities = set()
+    for key in (
+        "neighbourhood",
+        "quarter",
+        "suburb",
+        "city_district",
+        "hamlet",
+        "isolated_dwelling",
+        "locality",
+        "borough",
+    ):
+        value = address.get(key)
+        if isinstance(value, str) and value.strip():
+            locality = value.strip()
+            normalized_locality = locality.casefold()
+            if normalized_locality not in seen_localities:
+                localities.append(locality)
+                seen_localities.add(normalized_locality)
     region = next(
         (
             address.get(key)
@@ -249,7 +261,7 @@ def reverse_geocode(latitude, longitude, language="en"):
         None,
     )
     parts = []
-    for part in (street, locality, city, region, address.get("country")):
+    for part in (street, *localities, city, region, address.get("country")):
         if isinstance(part, str) and part.strip() and part.strip() not in parts:
             parts.append(part.strip())
     formatted_address = ", ".join(parts)

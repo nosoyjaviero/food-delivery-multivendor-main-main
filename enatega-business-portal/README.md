@@ -59,30 +59,45 @@ interfaz. El portal no simula respuestas ni oculta fallos.
 - Autenticación (`login`, `register`, `google`): `{token: string, user: {name: string, role: string, businessName: string}}`.
 - Sesión: `{user: {name, role, businessName}}`.
 - Productos (`products`): `{id,title,description,image,categoryId,categoryName,isActive,isOutOfStock,price,variations}`.
-- Ofertas (`offers`): `{id,title,productId,productName,variationId,variationName,section,discountType,discountValue,isActive}`.
+- Ofertas (`offers`): `{id,title,productId,productName,variationId,variationName,section,discountType,discountValue,isActive,startsAt,endsAt,status}`. `status` es `live`, `scheduled`, `expired` o `paused`. `startsAt`/`endsAt` son ISO 8601 o `null`.
 - Pedidos (`orders`): `{id,source,status,customerName,customerEmail,amount,deliveryCharges,tipping,taxationAmount,isPickedUp,paymentMethod,address,items,instructions,createdAt,rider}`.
-- Repartidores (`riders`): `{id,name,identifier,phone,zoneId,zoneName,vehicleType,isAvailable,latitude,longitude}`.
-- Configuración: `{settings:{businessName,mode,deliveryZoneId,deliveryZoneName,deliverySettings,deliveryRate,...},zones:[{id,title}]}`.
+- Repartidores (`riders`): `{id,name,identifier,phone,vehicleType,isAvailable,latitude,longitude}` (el backend aún puede incluir `zoneId`/`zoneName`; el portal los ignora).
+- Configuración: `{settings:{businessName,mode,deliveryRate,pickupLocation,...}}`. `pickupLocation` es `null` o `{address,latitude,longitude}`. El portal ya no edita zonas ni el JSON `deliverySettings`.
 
 Los cuerpos enviados son:
 
 - Producto POST: `{title,categoryName,price,description?,image?,variationName?}`.
 - Producto PUT `/products/{id}`: `{title,description,image,isActive,isOutOfStock,price}`.
-- Oferta POST `/offers`: `{title,variationId,section,discountType,discountValue,isActive}`.
+- Oferta POST `/offers`: `{title,variationId,section,discountType,discountValue,isActive,startsAt?,endsAt?}`. Una fecha sin zona horaria se interpreta como hora de Costa Rica; el fin debe ser posterior al inicio y futuro. La oferta solo se aplica a precios y pedidos entre ambas fechas y mientras `isActive` sea verdadero.
 - Oferta PUT `/offers/{id}`: mismos campos.
 - Repartidor POST: `{name,identifier,password,phone,vehicleType,isAvailable,latitude?,longitude?}`.
 - Repartidor PUT `/riders/{id}`: campos compatibles admitidos por el backend (`name`, `identifier`, `phone`, `vehicleType`, `isAvailable`, `latitude?`, `longitude?`).
-- Configuración PUT `/settings`: `{businessName,deliveryZoneId,deliverySettings,deliveryRate,...}`.
+- Configuración PUT `/settings`: `{businessName,deliveryRate,pickupLocation?,...}`.
 
 Los valores numéricos se envían como números, los booleanos como booleanos, y
 `mode` en registro es exactamente `SINGLE` o `MULTI`. El modo no se puede
 cambiar después del registro.
 
-Para asignación automática, configura una zona de entrega y registra la
-ubicación actual de cada repartidor. En multivendedor se usa la ubicación del
-restaurante. En monovendedor, agrega `pickupCoordinates` a `deliverySettings`
-como `[longitud, latitud]`; si no se configura, se usa la ubicación de entrega
-del pedido como origen aproximado.
+En **Configuración > Ubicación de recogida**, permite el acceso a la ubicación,
+busca el negocio o marca el punto en el mapa. Confirma la dirección y pulsa
+**Guardar ubicación**; el portal verifica que se haya guardado. La detección
+automática solo se solicita cuando aún no hay ubicación guardada; para cambiarla,
+usa **Usar mi ubicación actual**. Requiere HTTPS o localhost y permiso del
+navegador. La búsqueda y el mapa requieren Internet; también se pueden
+introducir coordenadas manualmente. El punto se guarda por negocio y se muestra
+al repartidor en los pedidos asignados.
+
+Para asignación automática, guarda la ubicación de recogida y registra la
+ubicación actual de cada repartidor. El pedido se asigna al repartidor disponible
+más cercano a la ubicación de recogida (hasta 15 km); no se usan zonas de
+entrega. Sin ubicación de recogida guardada, la asignación se rechaza con
+`PICKUP_LOCATION_REQUIRED`.
+La app de repartidor publica su ubicación al ponerse **Disponible** (pide permiso
+del dispositivo si falta) y la renueva cada minuto mientras esté disponible y la
+app esté abierta; durante una entrega usa seguimiento continuo. También puedes
+fijar latitud y longitud de un repartidor a mano en **Repartidores** para pruebas.
+El backend local consulta pedidos asignados periódicamente; sus operaciones de
+cambio de estado desde la app de repartidor aún requieren integración.
 
 Los errores HTTP se muestran desde `error.message`, `message` o `error.code`;
 si no hay detalle, se muestra el código HTTP. Una respuesta `401` en

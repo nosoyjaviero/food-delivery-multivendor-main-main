@@ -1,4 +1,6 @@
 import { AuthContext } from "@/lib/context/global/auth.context";
+import TaxiOfferModal from "@/lib/ui/screen-components/home/taxi/offer-modal";
+import { Ionicons } from "@expo/vector-icons";
 import SpinnerComponent from "@/lib/ui/useable-components/spinner";
 import { Redirect, Tabs, usePathname } from "expo-router";
 import { Platform } from "react-native";
@@ -42,6 +44,7 @@ const RootLayout = () => {
   }
 
   return (
+    <>
     <Tabs
       key={tabKey}
       screenOptions={{
@@ -94,6 +97,15 @@ const RootLayout = () => {
         }}
       />
       <Tabs.Screen
+        name="taxi"
+        options={{
+          title: t("Taxi"),
+          tabBarIcon: ({ color }) => (
+            <Ionicons name="car-sport" size={25} color={color} />
+          ),
+        }}
+      />
+      <Tabs.Screen
         name="wallet"
         options={{
           title: t("Wallet"),
@@ -134,6 +146,8 @@ const RootLayout = () => {
         }}
       />
     </Tabs>
+    <TaxiOfferModal />
+    </>
   );
 };
 

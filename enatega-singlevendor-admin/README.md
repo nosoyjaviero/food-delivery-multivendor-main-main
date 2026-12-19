@@ -8,6 +8,9 @@ This project is a Restaurant Delivery Management System built with modern web te
 2. Run `npm install`.
 3. Run `npm run dev`.
 
+Node debugging is optional; set `NODE_OPTIONS=--inspect=9232` before starting
+the app when needed. Use a distinct port for each running admin.
+
 ## Admin application link
 
 Set `NEXT_PUBLIC_MULTIVENDOR_ADMIN_URL` to the deployed Multi-vendor Admin URL. The header link defaults to `https://multivendor-admin-backup.netlify.app` when the variable is not configured.

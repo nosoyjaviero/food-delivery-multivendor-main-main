@@ -16,8 +16,6 @@ export default function RidersPage() {
         { name: "isAvailable", label: "Disponible", type: "select", options: ["false", "true"] },
         { name: "latitude", label: "Latitud", type: "number", required: false },
         { name: "longitude", label: "Longitud", type: "number", required: false },
-        { name: "zoneId", label: "ID zona", form: false },
-        { name: "zoneName", label: "Zona", form: false },
       ]}
       load={portalApi.riders}
       create={(input) => portalApi.createRider({

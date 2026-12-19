@@ -17,6 +17,7 @@ import { memo, useCallback, useContext, useState } from 'react';
 
 // Utils
 import { compressImage, compressVideo } from '@/lib/utils/methods';
+import { getAccessToken } from '@/lib/utils/methods/auth';
 
 // Components
 import CustomLoader from '../custom-progress-indicator';
@@ -43,6 +44,7 @@ function CustomUploadImageComponent({
   onSetImageUrl,
   existingImageUrl,
   style,
+  localVisualEditorUpload = false,
   fileTypes = [
     'image/webp',
     'image/jpeg',
@@ -86,8 +88,32 @@ function CustomUploadImageComponent({
     async (file: File): Promise<void> => {
       setIsUploading(true);
       setImageFile(URL.createObjectURL(file));
+      setImageValidationErr({ bool: false, msg: '' });
       
       try {
+        if (localVisualEditorUpload) {
+          const baseUrl = (process.env.NEXT_PUBLIC_SERVER_URL ?? '')
+            .replace(/\/graphql\/?$/, '').replace(/\/+$/, '');
+          if (!baseUrl) throw new Error('NEXT_PUBLIC_SERVER_URL is not configured');
+          const body = new FormData();
+          body.append('image', file);
+          const response = await fetch(`${baseUrl}/api/visual-editor/upload`, {
+            method: 'POST',
+            headers: { Authorization: `Bearer ${getAccessToken()}` },
+            body,
+          });
+          const result: { url?: string; error?: string } = await response.json();
+          if (!response.ok || !result.url) {
+            throw new Error(result.error || `HTTP ${response.status}`);
+          }
+          onSetImageUrl(name, result.url);
+          showToast({
+            type: 'info', title,
+            message: `${t('Image')} ${t('has been uploaded successfully')}.`,
+            duration: 2500,
+          });
+          return;
+        }
         // Compress file based on type
         let processedFile: File;
         if (file.type.startsWith('image/')) {
@@ -123,11 +149,13 @@ function CustomUploadImageComponent({
           throw new Error('No image URL returned');
         }
       } catch (error) {
-        onSetImageUrl(name, '');
+        if (!localVisualEditorUpload) onSetImageUrl(name, '');
         showToast({
           type: 'error',
           title: title,
-          message: `${fileTypes.includes('video/webm') || fileTypes.includes('video/mp4') ? t('File') : t('Image')} ${t('Upload Failed')}`,
+          message: localVisualEditorUpload && error instanceof Error
+            ? error.message
+            : `${fileTypes.includes('video/webm') || fileTypes.includes('video/mp4') ? t('File') : t('Image')} ${t('Upload Failed')}`,
           duration: 2500,
         });
         setImageValidationErr({
@@ -139,7 +167,7 @@ function CustomUploadImageComponent({
         setIsUploading(false);
       }
     },
-    [name, onSetImageUrl, showToast, title, fileTypes, uploadToS3, t]
+    [name, onSetImageUrl, showToast, title, fileTypes, uploadToS3, t, localVisualEditorUpload]
   );
 
   // Select Image

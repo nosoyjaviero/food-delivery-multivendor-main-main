@@ -48,6 +48,8 @@ export const RESTAURANTS_FRAGMENT = gql`
     }
     isAvailable
     isActive
+    openingOverride
+    openingOverrideUntil
   }
 `;
 
@@ -79,6 +81,8 @@ export const RESTAURANTS_CAROUSEL_FRAGMENT = gql`
     }
     isAvailable
     isActive
+    openingOverride
+    openingOverrideUntil
   }
 `;
 
@@ -154,11 +158,15 @@ export const GET_RESTAURANT_BY_ID_SLUG = gql`
       deliveryTime
       minimumOrder
       tax
+      deliveryRate
+      freeDelivery
       zone {
         _id
         title
       }
       isAvailable
+      openingOverride
+      openingOverrideUntil
       openingTimes {
         day
         times {
@@ -179,6 +187,7 @@ export const GET_RESTAURANT_BY_ID_SLUG = gql`
             _id
             title
             price
+            discountedUnitPrice
             discounted
             isOutOfStock
           }

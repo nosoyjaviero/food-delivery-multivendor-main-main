@@ -1,4 +1,8 @@
 from django.db import models
+from django.utils import timezone
+from django.db.models.functions import Lower
+from django.core.exceptions import ValidationError
+from django.core.validators import DomainNameValidator
 
 
 class Category(models.Model):
@@ -44,6 +48,7 @@ class Cuisine(models.Model):
     shop_type = models.CharField(
         max_length=24, choices=ShopType.choices, default=ShopType.RESTAURANT
     )
+    is_active = models.BooleanField(default=True)
 
     class Meta:
         ordering = ["name"]
@@ -104,9 +109,14 @@ class Restaurant(models.Model):
     order_id = models.PositiveIntegerField(default=1000)
     order_prefix = models.CharField(max_length=12, blank=True)
     cuisines = models.ManyToManyField(Cuisine, related_name="restaurants", blank=True)
+    discovery_shop_types = models.ManyToManyField(
+        "catalog.ShopType", related_name="discovery_restaurants", blank=True
+    )
     opening_times = models.JSONField(default=list, blank=True)
     is_active = models.BooleanField(default=True)
     is_available = models.BooleanField(default=True)
+    opening_override = models.BooleanField(null=True, blank=True)
+    opening_override_until = models.DateTimeField(null=True, blank=True)
     free_delivery = models.BooleanField(default=False)
     accept_vouchers = models.BooleanField(default=False)
     created_at = models.DateTimeField(auto_now_add=True)
@@ -188,12 +198,51 @@ class ProductDeal(models.Model):
     )
     discount_value = models.DecimalField(max_digits=8, decimal_places=2)
     is_active = models.BooleanField(default=True)
+    starts_at = models.DateTimeField(null=True, blank=True)
+    ends_at = models.DateTimeField(null=True, blank=True)
 
     def __str__(self):
         return self.title or f"{self.variation} deal"
 
+    def is_live(self, now=None):
+        now = now or timezone.now()
+        return (
+            self.is_active
+            and (self.starts_at is None or self.starts_at <= now)
+            and (self.ends_at is None or now < self.ends_at)
+        )
+
+    def status(self, now=None):
+        now = now or timezone.now()
+        if not self.is_active:
+            return "paused"
+        if self.starts_at is not None and self.starts_at > now:
+            return "scheduled"
+        if self.ends_at is not None and self.ends_at <= now:
+            return "expired"
+        return "live"
+
+    @staticmethod
+    def live_filter(prefix="", now=None):
+        now = now or timezone.now()
+        return (
+            models.Q(**{f"{prefix}is_active": True})
+            & (
+                models.Q(**{f"{prefix}starts_at__isnull": True})
+                | models.Q(**{f"{prefix}starts_at__lte": now})
+            )
+            & (
+                models.Q(**{f"{prefix}ends_at__isnull": True})
+                | models.Q(**{f"{prefix}ends_at__gt": now})
+            )
+        )
+
 
 class Banner(models.Model):
+    class Storefront(models.TextChoices):
+        SINGLE = "single", "Single vendor"
+        MULTI = "multi", "Multivendor"
+
     title = models.CharField(max_length=160, blank=True)
     description = models.TextField(blank=True)
     action = models.CharField(max_length=64, blank=True)
@@ -205,6 +254,9 @@ class Banner(models.Model):
     shop_type = models.CharField(max_length=24, blank=True)
     sort_order = models.PositiveIntegerField(default=0)
     is_active = models.BooleanField(default=True)
+    storefront = models.CharField(
+        max_length=6, choices=Storefront.choices, default=Storefront.MULTI
+    )
 
     class Meta:
         ordering = ["sort_order", "id"]
@@ -213,12 +265,22 @@ class Banner(models.Model):
         return self.title or f"Banner {self.pk}"
 
 
+class MultiVendorAppearance(models.Model):
+    id = models.PositiveSmallIntegerField(primary_key=True, default=1, editable=False)
+    name = models.CharField(max_length=100)
+    logo = models.URLField(blank=True)
+    footer_sections = models.JSONField(null=True, blank=True, default=None)
+
+
 class StoreConfiguration(models.Model):
     id = models.PositiveSmallIntegerField(primary_key=True, default=1, editable=False)
     catalog_version = models.CharField(max_length=32, default="1")
     currency = models.CharField(max_length=8, default="CRC")
     currency_symbol = models.CharField(max_length=8, default="₡")
     delivery_rate = models.DecimalField(max_digits=10, decimal_places=2, default=0)
+    bicycle_rider_rate = models.DecimalField(max_digits=10, decimal_places=2, default=700)
+    motorbike_rider_rate = models.DecimalField(max_digits=10, decimal_places=2, default=1000)
+    car_rider_rate = models.DecimalField(max_digits=10, decimal_places=2, default=1000)
     twilio_enabled = models.BooleanField(default=False)
     publishable_key = models.CharField(max_length=255, blank=True)
     web_client_id = models.CharField(max_length=255, blank=True)
@@ -368,6 +430,42 @@ class BusinessProfile(models.Model):
         return self.name
 
 
+class BusinessStorefrontDomain(models.Model):
+    business = models.ForeignKey(
+        BusinessProfile,
+        related_name="storefront_domains",
+        on_delete=models.CASCADE,
+    )
+    hostname = models.CharField(max_length=253)
+    is_active = models.BooleanField(default=False)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                Lower("hostname"),
+                name="catalog_unique_storefront_hostname",
+            ),
+        ]
+        ordering = ["hostname"]
+
+    def clean(self):
+        super().clean()
+        self.hostname = (self.hostname or "").strip().lower().rstrip(".")
+        if self.hostname != "localhost":
+            try:
+                DomainNameValidator()(self.hostname)
+            except ValidationError as error:
+                raise ValidationError({"hostname": "Enter a valid hostname without a port or URL."}) from error
+
+    def save(self, *args, **kwargs):
+        self.full_clean()
+        super().save(*args, **kwargs)
+
+    def __str__(self):
+        return self.hostname
+
+
 class RiderProfile(models.Model):
     class VehicleType(models.TextChoices):
         BICYCLE = "bicycle", "Bicycle"
@@ -382,6 +480,8 @@ class RiderProfile(models.Model):
     business = models.ForeignKey(
         BusinessProfile,
         related_name="riders",
+        null=True,
+        blank=True,
         on_delete=models.CASCADE,
     )
     zone = models.ForeignKey(
@@ -393,6 +493,7 @@ class RiderProfile(models.Model):
     )
     vehicle_type = models.CharField(max_length=16, choices=VehicleType.choices)
     is_available = models.BooleanField(default=False)
+    platform_delivery_approved = models.BooleanField(default=False)
     latitude = models.DecimalField(
         max_digits=9, decimal_places=6, null=True, blank=True
     )
@@ -458,6 +559,12 @@ class MultiVendorOrder(models.Model):
     )
     order_amount = models.DecimalField(max_digits=10, decimal_places=2)
     delivery_charges = models.DecimalField(max_digits=10, decimal_places=2)
+    requested_vehicle = models.CharField(
+        max_length=16, choices=RiderProfile.VehicleType.choices, blank=True
+    )
+    rider_rate = models.DecimalField(
+        max_digits=10, decimal_places=2, null=True, blank=True
+    )
     tipping = models.DecimalField(max_digits=10, decimal_places=2, default=0)
     taxation_amount = models.DecimalField(max_digits=10, decimal_places=2, default=0)
     is_picked_up = models.BooleanField(default=False)

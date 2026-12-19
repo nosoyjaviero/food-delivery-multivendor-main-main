@@ -1,6 +1,6 @@
 // Core
 import { Formik } from "formik";
-import { useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import { SafeAreaView } from "react-native-safe-area-context";
 
 // React Native
@@ -29,12 +29,12 @@ import { useTranslation } from "react-i18next";
 import useLogin from "@/lib/hooks/useLogin";
 
 // Interface
-import { useApolloClient } from "@apollo/client";
 import { useApptheme } from "@/lib/context/global/theme.context";
 import { ILoginInitialValues } from "@/lib/utils/interfaces";
 import { CustomContinueButton } from "../../useable-components";
 import { useRiderMode } from "@/lib/context/global/rider-mode.context";
 import { RIDER_SERVER_MODES, RiderServerMode } from "@/lib/mode/rider-mode";
+import RegistrationLink from "../../screen-components/home/registration-link";
 
 const multiVendorDemoCredentials: ILoginInitialValues = {
   username:
@@ -60,7 +60,6 @@ const LoginScreen = () => {
 
   // Hooks
   const { appTheme } = useApptheme();
-  const client = useApolloClient();
   const { t } = useTranslation();
   const { onLogin, isLogging } = useLogin();
   const { isModeToggleEnabled, mode, selectMode } = useRiderMode();
@@ -82,15 +81,6 @@ const LoginScreen = () => {
       }
     }
   };
-
-  // Clear any stale Apollo cache once when the login screen mounts (e.g. after
-  // logout) — not on every `creds` change, which would abort in-flight queries.
-  useEffect(() => {
-    client
-      ?.clearStore()
-      .catch((err) => __DEV__ && console.log("Apollo clearStore error:", err));
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
 
   const onModeSelected = async (nextMode: RiderServerMode) => {
     if (isLogging) return;
@@ -294,6 +284,7 @@ const LoginScreen = () => {
                       disabled={isLogging}
                       className="self-center"
                     />
+                    <RegistrationLink />
                   </View>
                 </View>
               );

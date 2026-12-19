@@ -7,6 +7,7 @@ export default function useRestaurant(id: string, slug?: string) {
     {
       variables: { id, slug },
       fetchPolicy: "cache-and-network",
+      errorPolicy: "all",
     }
   );
   return { data, refetch, networkStatus, loading, error };

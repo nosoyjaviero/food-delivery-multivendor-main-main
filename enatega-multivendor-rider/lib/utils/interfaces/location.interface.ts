@@ -18,6 +18,8 @@ export interface ILocationContextProps {
   isBackgroundLocationDisclosureVisible: boolean;
   requestBackgroundLocationPermission: () => Promise<boolean>;
   dismissBackgroundLocationDisclosure: () => void;
+  shareLocationNow: () => Promise<"shared" | "permission" | "unavailable">;
+  locationSharedAt: number | null;
 }
 
 export interface ILocationProviderProps extends IGlobalProviderProps {}

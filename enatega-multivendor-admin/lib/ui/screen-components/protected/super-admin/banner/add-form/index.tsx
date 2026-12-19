@@ -14,10 +14,7 @@ import {
   BannersErrors,
   SCREEN_NAMES,
 } from '@/lib/utils/constants';
-import {
-  IQueryResult,
-  IRestaurantsResponseGraphQL,
-} from '@/lib/utils/interfaces';
+import { IQueryResult } from '@/lib/utils/interfaces';
 import { IBannersAddFormComponentProps } from '@/lib/utils/interfaces/banner.interface';
 import { IBannersForm } from '@/lib/utils/interfaces/forms/banners.form.interface';
 import { onErrorMessageMatcher } from '@/lib/utils/methods';
@@ -35,16 +32,16 @@ const BannersAddForm = ({
   banner,
   position = 'right',
 }: IBannersAddFormComponentProps) => {
+  const localUpload = process.env.NEXT_PUBLIC_BANNER_UPLOAD_MODE !== 'remote';
   // Queries
-  const { data } = useQueryGQL(GET_RESTAURANTS_DROPDOWN, {
+  const { data, error: restaurantsError } = useQueryGQL(GET_RESTAURANTS_DROPDOWN, {}, {
     fetchPolicy: 'cache-and-network',
-  }) as IQueryResult<IRestaurantsResponseGraphQL | undefined, undefined>;
+  }) as IQueryResult<{ restaurants: { _id: string; name: string }[] } | undefined, undefined>;
 
   // Hooks
   const t = useTranslations();
   
   const RESTAURANT_NAMES = useMemo(() => {
-    // @ts-ignore
     return data?.restaurants?.map((v) => ({
       label: v.name,
       code: v._id,
@@ -55,7 +52,7 @@ const BannersAddForm = ({
   const initialValues: IBannersForm = {
     title: banner?.title || '',
     description: banner?.description || '',
-    action: banner
+    action: banner?.action
       ? {
         label: getLabelByCode(ACTION_TYPES, banner.action),
         code: banner.action,
@@ -90,8 +87,7 @@ const BannersAddForm = ({
     values: IBannersForm,
     { resetForm }: FormikHelpers<IBannersForm>
   ) => {
-    if (data) {
-      mutate({
+    mutate({
         variables: {
           bannerInput: {
             _id: banner ? banner._id : '',
@@ -113,12 +109,7 @@ const BannersAddForm = ({
           onHide();
         },
         onError: (error) => {
-          let message = '';
-          try {
-            message = error.graphQLErrors[0]?.message;
-          } catch (err) {
-            message = t('ActionFailedTryAgain');
-          }
+          const message = error.graphQLErrors[0]?.message || error.message || t('ActionFailedTryAgain');
           showToast({
             type: 'error',
             title: t('Error'),
@@ -126,8 +117,7 @@ const BannersAddForm = ({
             duration: 3000,
           });
         },
-      });
-    }
+    });
   };
   return (
     <Sidebar
@@ -208,12 +198,15 @@ const BannersAddForm = ({
                         <div>
                           <CustomDropdownComponent
                             placeholder={t('Actions')}
-                            options={ACTION_TYPES}
+                            options={[{ label: t('BannerNoAction'), code: '' }, ...ACTION_TYPES]}
                             showLabel={true}
                             name="action"
                             filter={false}
                             selectedItem={values.action}
-                            setSelectedItem={setFieldValue}
+                            setSelectedItem={(name, value) => {
+                              setFieldValue(name, value);
+                              setFieldValue('screen', null);
+                            }}
                             style={{
                               borderColor: onErrorMessageMatcher(
                                 'action',
@@ -240,8 +233,11 @@ const BannersAddForm = ({
                             }
                             showLabel={true}
                             name="screen"
+                            disabled={!values.action?.code}
                             // loading={loading}
-                            selectedItem={values.screen}
+                            selectedItem={values.action?.code === 'Navigate Specific Restaurant'
+                              ? RESTAURANT_NAMES.find((restaurant) => restaurant.code === values.screen?.code) ?? values.screen
+                              : values.screen}
                             setSelectedItem={setFieldValue}
                             style={{
                               borderColor: onErrorMessageMatcher(
@@ -253,6 +249,14 @@ const BannersAddForm = ({
                                 : '',
                             }}
                           />
+                          {!values.action?.code && (
+                            <p className="mt-1 text-xs text-gray-500 dark:text-gray-400">
+                              {t('BannerDestinationHint')}
+                            </p>
+                          )}
+                          {values.action?.code === 'Navigate Specific Restaurant' && restaurantsError && (
+                            <p role="alert" className="mt-1 text-xs text-red-600">{restaurantsError.message}</p>
+                          )}
                         </div>
 
                         <div
@@ -265,15 +269,10 @@ const BannersAddForm = ({
                             key={'file'}
                             name="file"
                             title={t('Upload file')}
-                            fileTypes={[
-                              'image/jpg',
-                              'image/jpeg',
-                              'image/png',
-                              'image/webp',
-                              'image/gif',
-                              'video/mp4',
-                              'video/webm',
-                            ]}
+                            fileTypes={localUpload
+                              ? ['image/jpeg', 'image/png', 'image/webp']
+                              : ['image/jpg', 'image/jpeg', 'image/png', 'image/webp', 'image/gif', 'video/mp4', 'video/webm']}
+                            localVisualEditorUpload={localUpload}
                             onSetImageUrl={setFieldValue}
                             showExistingImage={banner ? true : false}
                             existingImageUrl={banner && values.file}

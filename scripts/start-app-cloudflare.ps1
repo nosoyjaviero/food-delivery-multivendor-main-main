@@ -9,6 +9,8 @@ param(
   [string]$IsWeb = 'false',
   [ValidateSet('true', 'false')]
   [string]$IsAdmin = 'false',
+  [switch]$BothWebModes,
+  [switch]$InteractiveBatch,
   [switch]$BackendOnly
 )
 
@@ -101,7 +103,6 @@ function Install-CloudflaredFromOfficialRelease {
     }
   }
 }
-
 function Ensure-Cloudflared {
   $path = Find-Cloudflared
   if ($path) {
@@ -172,47 +173,63 @@ function Stop-ExistingEnategaBackend {
   )
   $runserverPattern = '(?i)manage\.py["'']?\s+runserver\b.*(?:0\.0\.0\.0|127\.0\.0\.1|localhost):' +
     [regex]::Escape([string]$PortNumber) + '(?:\s|$)'
-  $backendProcesses = @()
+  $backendProcesses = @{}
+  $backendOrder = [System.Collections.Generic.List[object]]::new()
   $otherProcesses = @()
   foreach ($processId in $processIds) {
-    $process = Get-CimInstance -ClassName Win32_Process `
-      -Filter "ProcessId = $processId" -ErrorAction Stop
-    $isEnategaBackend = $false
-    if ($process -and $process.ExecutablePath -and $process.CommandLine) {
-      $executablePath = [System.IO.Path]::GetFullPath($process.ExecutablePath)
-      $isEnategaBackend =
-        $executablePath -ieq $backendPython -and
-        $process.CommandLine -match $runserverPattern
+    $chain = @()
+    $foundBackendVenv = $false
+    $currentId = $processId
+    for ($depth = 0; $depth -lt 8 -and $currentId; $depth++) {
+      $process = Get-CimInstance -ClassName Win32_Process `
+        -Filter "ProcessId = $currentId" -ErrorAction Stop
+      if (-not $process -or -not $process.ExecutablePath -or
+        -not $process.CommandLine -or
+        [System.IO.Path]::GetFileName($process.ExecutablePath) -ine 'python.exe' -or
+        $process.CommandLine -notmatch $runserverPattern) {
+        break
+      }
+      $chain += $process
+      if ([System.IO.Path]::GetFullPath($process.ExecutablePath) -ieq $backendPython) {
+        $foundBackendVenv = $true
+      }
+      $currentId = $process.ParentProcessId
     }
-
-    if ($isEnategaBackend) {
-      $backendProcesses += $process
+    if ($foundBackendVenv) {
+      for ($index = $chain.Count - 1; $index -ge 0; $index--) {
+        $member = $chain[$index]
+        if (-not $backendProcesses.ContainsKey([int]$member.ProcessId)) {
+          $backendProcesses[[int]$member.ProcessId] = $member
+          $backendOrder.Add($member)
+        }
+      }
     } else {
-      $otherProcesses += $process
+      $otherProcesses += "PID $processId"
     }
   }
 
-  if ($otherProcesses.Count -gt 0 -or $backendProcesses.Count -ne 1) {
-    $owners = @(
-      foreach ($process in @($otherProcesses) + @($backendProcesses)) {
-        if ($process) {
-          "$($process.Name) (PID $($process.ProcessId))"
-        }
-      }
-    ) -join ', '
-    if (-not $owners) {
-      $owners = 'proceso desconocido'
-    }
+  if ($otherProcesses.Count -gt 0 -or $backendProcesses.Count -eq 0) {
+    $owners = if ($otherProcesses.Count) { $otherProcesses -join ', ' } else { 'proceso desconocido' }
     throw "El puerto $PortNumber esta ocupado por $owners. No se detuvo ningun proceso; cierra el servicio manualmente y vuelve a iniciar."
   }
 
-  $backendProcess = $backendProcesses[0]
-  Write-Warning "El backend local de Enatega (PID $($backendProcess.ProcessId)) ocupa el puerto $PortNumber. El modo Internet debe reiniciarlo para configurar el host y CORS del tunel."
+  Write-Warning "El backend local de Enatega ocupa el puerto $PortNumber. El modo Internet debe reiniciarlo para configurar el host y CORS del tunel."
   if ((Read-Host 'Escribe DETENER para cerrar solo ese backend y continuar') -cne 'DETENER') {
     throw 'Operacion cancelada. Deten el backend local con Ctrl+C o vuelve a iniciar el modo Internet.'
   }
 
-  Stop-Process -Id $backendProcess.ProcessId -ErrorAction Stop
+  # Stop the autoreloader before its child so it cannot restart the server.
+  foreach ($member in $backendOrder) {
+    if (Get-Process -Id $member.ProcessId -ErrorAction SilentlyContinue) {
+      try {
+        Stop-Process -Id $member.ProcessId -ErrorAction Stop
+      } catch {
+        if (Get-Process -Id $member.ProcessId -ErrorAction SilentlyContinue) {
+          throw
+        }
+      }
+    }
+  }
   for ($attempt = 0; $attempt -lt 20; $attempt++) {
     if (-not (Test-LocalPort -PortNumber $PortNumber)) {
       Write-Host 'Backend local detenido; se iniciara con la configuracion temporal de Internet.'
@@ -350,16 +367,15 @@ function Start-QuickTunnel {
 }
 
 function Start-Backend {
-  param([Parameter(Mandatory = $true)][string]$AllowedHost)
+  param(
+    [Parameter(Mandatory = $true)][string]$AllowedHost,
+    [string[]]$FrontendUrls = @()
+  )
 
   $env:DJANGO_DEBUG = 'false'
   $env:DJANGO_SECRET_KEY = New-DjangoSecret
   $env:DJANGO_ALLOWED_HOSTS = "localhost,127.0.0.1,$AllowedHost"
-  if ($script:frontendUrl) {
-    $env:DJANGO_CORS_ALLOWED_ORIGINS = $script:frontendUrl
-  } else {
-    $env:DJANGO_CORS_ALLOWED_ORIGINS = ''
-  }
+  $env:DJANGO_CORS_ALLOWED_ORIGINS = $FrontendUrls -join ','
 
   Write-Host 'Iniciando Django con depuracion desactivada y hosts permitidos limitados...'
   $process = Start-Process -FilePath $env:ComSpec `
@@ -432,9 +448,7 @@ function Set-FrontendEnvironment {
   $env:NEXT_PUBLIC_SINGLE_VENDOR_SERVER_URL = $baseUrl
   $env:NEXT_PUBLIC_SINGLE_VENDOR_WS_SERVER_URL = $ApiUrl.Replace('https://', 'wss://') + '/'
   $env:NEXT_PUBLIC_SINGLE_VENDOR_REST_URL = $baseUrl
-  if ($Module -eq 'enatega-business-portal') {
-    $env:NEXT_PUBLIC_API_URL = $baseUrl
-  }
+  $env:NEXT_PUBLIC_API_URL = $baseUrl
   $env:NEXT_PUBLIC_VENDOR_MODE = if ($VendorMode -eq 'TOGGLE') { '' } else { $VendorMode }
   if ($VendorMode -eq 'SINGLE') {
     $env:NEXT_PUBLIC_SINGLE_VENDOR_ENABLED = 'true'
@@ -452,9 +466,6 @@ function Set-FrontendEnvironment {
   $env:EXPO_PUBLIC_SINGLE_VENDOR_REST_URL = $baseUrl
   $env:EXPO_PUBLIC_SINGLE_VENDOR_ENABLED = if ($VendorMode -eq 'SINGLE') { 'true' } else { 'false' }
   $env:ENATEGA_NEXT_ALLOWED_DEV_ORIGINS = ''
-  if ($script:frontendUrl) {
-    $env:ENATEGA_NEXT_ALLOWED_DEV_ORIGINS = ([uri]$script:frontendUrl).Host
-  }
   if ($VendorMode -eq 'TOGGLE') {
     $env:EXPO_PUBLIC_VENDOR_MODE = ''
   } else {
@@ -466,11 +477,17 @@ function Start-Frontend {
   param(
     [Parameter(Mandatory = $true)][string]$Directory,
     [Parameter(Mandatory = $true)][int]$FrontendPort,
-    [bool]$WebMode
+    [bool]$WebMode,
+    [string]$FrontendName = $script:AppName,
+    [string]$FrontendVendorMode,
+    [string]$FrontendUrl
   )
 
   $isNext = $Directory -in @('enatega-multivendor-web', 'enatega-multivendor-admin', 'enatega-singlevendor-admin', 'enatega-business-portal')
   if ($isNext) {
+    $env:NEXT_PUBLIC_VENDOR_MODE = $FrontendVendorMode
+    $env:NEXT_PUBLIC_SINGLE_VENDOR_ENABLED = if ($FrontendVendorMode -eq 'SINGLE') { 'true' } else { 'false' }
+    $env:ENATEGA_NEXT_ALLOWED_DEV_ORIGINS = if ($FrontendUrl) { ([uri]$FrontendUrl).Host } else { '' }
     $command = "npm run dev -- --port $FrontendPort"
   } elseif ($WebMode) {
     $command = "npm run web -- --port $FrontendPort"
@@ -478,11 +495,57 @@ function Start-Frontend {
     $command = "npm start -- --dev-client --tunnel --port $FrontendPort"
   }
 
-  Write-Host "Iniciando $script:AppName..."
+  Write-Host "Iniciando $FrontendName..."
   $process = Start-Process -FilePath $env:ComSpec `
     -ArgumentList @('/k', $command) `
     -WorkingDirectory (Join-Path $repositoryRoot $Directory) -PassThru
-  Wait-ForPort -PortNumber $FrontendPort -Process $process -Description $script:AppName
+  Wait-ForPort -PortNumber $FrontendPort -Process $process -Description $FrontendName
+}
+
+if ($InteractiveBatch -and ($BackendOnly -or $BothWebModes)) {
+  throw 'InteractiveBatch no se puede combinar con BackendOnly ni BothWebModes.'
+}
+
+$apps = @()
+if ($InteractiveBatch) {
+  $availableApps = [ordered]@{
+    '1' = @{ Directory = 'enatega-multivendor-web'; Name = 'Web multivendedor'; Port = 3000; Mode = 'MULTI'; Web = $true }
+    '2' = @{ Directory = 'enatega-multivendor-admin'; Name = 'Panel multivendedor'; Port = 3001; Mode = 'MULTI'; Web = $true; Admin = $true }
+    '3' = @{ Directory = 'enatega-singlevendor-admin'; Name = 'Panel monovendedor'; Port = 3002; Mode = 'SINGLE'; Web = $true; Admin = $true }
+    '4' = @{ Directory = 'enatega-multivendor-store'; Name = 'App de tienda'; Port = 8082; Mode = 'TOGGLE'; Web = $false }
+    '5' = @{ Directory = 'enatega-multivendor-app'; Name = 'App de cliente multivendedor'; Port = 8081; Mode = 'MULTI'; Web = $false }
+    '6' = @{ Directory = 'enatega-multivendor-rider'; Name = 'App de repartidor'; Port = 8087; Mode = 'TOGGLE'; Web = $false }
+    '8' = @{ Directory = 'enatega-multivendor-app'; Name = 'Cliente multivendedor en navegador'; Port = 8083; Mode = 'MULTI'; Web = $true }
+    '9' = @{ Directory = 'enatega-multivendor-rider'; Name = 'Repartidor en navegador'; Port = 8084; Mode = 'TOGGLE'; Web = $true }
+    'A' = @{ Directory = 'enatega-multivendor-store'; Name = 'Tienda en navegador'; Port = 8085; Mode = 'TOGGLE'; Web = $true }
+    'F' = @{ Directory = 'enatega-multivendor-app'; Name = 'App de cliente monovendedor'; Port = 8088; Mode = 'SINGLE'; Web = $false }
+    'G' = @{ Directory = 'enatega-multivendor-app'; Name = 'Cliente monovendedor en navegador'; Port = 8086; Mode = 'SINGLE'; Web = $true }
+    'I' = @{ Directory = 'enatega-multivendor-web'; Name = 'Web monovendedor'; Port = 3003; Mode = 'SINGLE'; Web = $true }
+    'K' = @{ Directory = 'enatega-business-portal'; Name = 'Portal de negocios'; Port = 3004; Mode = 'MULTI'; Web = $true }
+    'L' = @{ Directory = 'enatega-multivendor-rider'; Name = 'Web de repartidor'; Port = 8089; Mode = 'TOGGLE'; Web = $true }
+  }
+  Write-Host 'Elige las aplicaciones que compartiran una API temporal:'
+  foreach ($key in $availableApps.Keys) {
+    Write-Host "  $key. $($availableApps[$key].Name)"
+  }
+  $selection = (Read-Host 'Opciones separadas por coma, por ejemplo 1,I,K').Split(',')
+  $keys = @($selection | ForEach-Object { $_.Trim().ToUpperInvariant() })
+  if ($keys.Count -eq 0 -or @($keys | Where-Object { -not $availableApps.Contains($_) }).Count -gt 0) {
+    throw 'Seleccion no valida. Usa las opciones indicadas, separadas por comas.'
+  }
+  if (@($keys | Select-Object -Unique).Count -ne $keys.Count) {
+    throw 'No repitas opciones en la misma sesion.'
+  }
+  $apps = @($keys | ForEach-Object { $availableApps[$_] })
+} elseif (-not $BackendOnly) {
+  if ($BothWebModes) {
+    $apps = @(
+      @{ Directory = $Module; Name = 'Web multivendedor'; Port = 3000; Mode = 'MULTI'; Web = $true },
+      @{ Directory = $Module; Name = 'Web monovendedor'; Port = 3003; Mode = 'SINGLE'; Web = $true }
+    )
+  } else {
+    $apps = @(@{ Directory = $Module; Name = $AppName; Port = $Port; Mode = $VendorMode; Web = $script:isWebMode; Admin = $script:isAdminMode })
+  }
 }
 
 if (-not $BackendOnly -and
@@ -490,17 +553,24 @@ if (-not $BackendOnly -and
     -not (Get-Command npm -ErrorAction SilentlyContinue))) {
   throw 'No se encontro Node.js/npm. Instala Node.js LTS y vuelve a intentarlo.'
 }
-if (-not $BackendOnly -and $Module -notin $modules) {
+if (-not $BackendOnly -and -not $InteractiveBatch -and $Module -notin $modules) {
   throw "Modulo de Enatega no reconocido: $Module."
+}
+if ($BothWebModes -and
+  ($Module -ne 'enatega-multivendor-web' -or -not $script:isWebMode)) {
+  throw 'BothWebModes solo se puede usar para las webs multivendedor/monovendedor.'
 }
 if (-not (Test-Path -LiteralPath (Join-Path $backendDirectory 'start.bat'))) {
   throw 'No se encontro backend\start.bat.'
 }
-Stop-ExistingEnategaBackend -PortNumber 8000
-if (-not $BackendOnly -and (Test-LocalPort -PortNumber $Port)) {
-  throw "El puerto $Port ya esta ocupado. Cierra primero la aplicacion local y vuelve a intentarlo."
+if (-not $BackendOnly) {
+  foreach ($app in $apps) {
+    if (Test-LocalPort -PortNumber $app.Port) {
+      throw "El puerto $($app.Port) ya esta ocupado. Cierra primero la aplicacion local y vuelve a intentarlo."
+    }
+  }
 }
-if ($script:isAdminMode) {
+if (@($apps | Where-Object { $_.Admin }).Count -gt 0) {
   Write-Warning 'Vas a publicar un panel administrativo. Cualquier persona con la URL temporal podra abrirlo; Cloudflare Quick Tunnel no añade autenticacion.'
   if ((Read-Host 'Escribe PUBLICAR para confirmar la exposicion temporal') -cne 'PUBLICAR') {
     Write-Host 'Operacion cancelada; no se inicio ningun tunel.'
@@ -508,11 +578,13 @@ if ($script:isAdminMode) {
   }
 }
 
+Stop-ExistingEnategaBackend -PortNumber 8000
+
 $script:AppName = $AppName
-$script:frontendUrl = $null
+$script:frontendUrls = @()
 $script:cloudflaredPath = Ensure-Cloudflared
-if (-not $BackendOnly) {
-  Install-ModuleDependencies -Directory $Module
+foreach ($directory in @($apps | ForEach-Object { $_.Directory } | Select-Object -Unique)) {
+  Install-ModuleDependencies -Directory $directory
 }
 
 try {
@@ -530,26 +602,36 @@ try {
   Write-Host "  EXPO_PUBLIC_MAPS_API_URL=$apiUrl"
   Write-Host 'El lanzador las configura en Expo automaticamente; no las copies a .env para esta sesion temporal.'
 
-  if (-not $BackendOnly -and $script:isWebMode) {
-    Write-Host "Creando un tunel temporal para $AppName en localhost:$Port..."
-    $frontendTunnel = Start-QuickTunnel -Name 'app' -LocalPort $Port
-    $script:frontendUrl = $frontendTunnel.Url
+  $webApps = @($apps | Where-Object { $_.Web })
+  foreach ($webApp in $webApps) {
+    Write-Host "Creando un tunel temporal para $($webApp.Name) en localhost:$($webApp.Port)..."
+    $frontendTunnel = Start-QuickTunnel -Name "app-$($webApp.Port)" -LocalPort $webApp.Port
+    $webApp.Url = $frontendTunnel.Url
+    Write-Host "URL PUBLICA DE $($webApp.Name): $($webApp.Url)"
   }
+  $script:frontendUrls = @($webApps | ForEach-Object { $_.Url })
 
-  Set-FrontendEnvironment -ApiUrl $apiUrl
-  Start-Backend -AllowedHost $apiHost
+  Start-Backend -AllowedHost $apiHost -FrontendUrls $script:frontendUrls
 
   if (-not $BackendOnly) {
-    $frontendProcess = Start-Frontend -Directory $Module -FrontendPort $Port -WebMode $script:isWebMode
-    Write-Host ''
-    if ($script:isWebMode) {
-      Write-Host "URL PUBLICA DE $AppName : $script:frontendUrl"
-      Write-Host 'Comparte esta URL con las personas autorizadas; no compartas la URL de la API.'
-      Start-Process $script:frontendUrl
-    } else {
-      Write-Host 'Expo Tunnel esta iniciando. El QR/enlace de la app aparecera en la ventana de Expo; no es la URL de la API.'
-      Write-Host 'Comparte el QR/enlace de Expo con usuarios autorizados que ya tengan instalado el development build de esta app.'
+    foreach ($app in $apps) {
+      $Module = $app.Directory
+      $VendorMode = $app.Mode
+      Set-FrontendEnvironment -ApiUrl $apiUrl
+      Start-Frontend `
+        -Directory $app.Directory `
+        -FrontendPort $app.Port `
+        -WebMode $app.Web `
+        -FrontendName $app.Name `
+        -FrontendVendorMode $app.Mode `
+        -FrontendUrl $app.Url
+      if ($app.Web) {
+        Start-Process $app.Url
+      } else {
+        Write-Host "El QR/enlace de $($app.Name) aparecera en su ventana de Expo."
+      }
     }
+    Write-Host 'Comparte las URLs y QR solo con personas autorizadas; no compartas la URL de la API.'
   } else {
     Write-Host ''
     Write-Host "API PUBLICA TEMPORAL: $apiUrl"
@@ -559,8 +641,8 @@ try {
   Write-Host ''
   Write-Host 'El equipo, Django, Expo/Next y las ventanas de Cloudflare deben permanecer activos.'
   Write-Host 'No se modificaron los archivos .env; las URLs y la clave son temporales para esta ejecucion.'
-  Write-Host 'Los paneles, otras apps y PostgreSQL no se publican.'
-  Write-Host 'Deten Django y la app con Ctrl+C en sus ventanas; presiona Enter aqui para cerrar los tuneles.'
+  Write-Host 'Solo se publican las aplicaciones elegidas y la API; PostgreSQL no se publica.'
+  Write-Host 'Deten Django y las apps con Ctrl+C en sus ventanas; presiona Enter aqui para cerrar los tuneles.'
   [void](Read-Host 'Acceso temporal activo')
 } finally {
   foreach ($tunnel in $script:activeTunnels) {

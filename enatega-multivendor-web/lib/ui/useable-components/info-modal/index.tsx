@@ -19,6 +19,7 @@ import {
   IOpeningTime,
 } from "@/lib/utils/interfaces/info.modal.interface";
 import { formatTimeForHoursMins, getCurrentDay } from "@/lib/utils/methods";
+import { isRestaurantOpen, normalizeOpeningDay } from "@/lib/utils/constants/isRestaurantOpen";
 
 const InfoModal = ({ visible, onHide, restaurantInfo }: IInfoModalProps) => {
   const [currentDay, setCurrentDay] = useState<string>("");
@@ -31,18 +32,11 @@ const InfoModal = ({ visible, onHide, restaurantInfo }: IInfoModalProps) => {
   const t = useTranslations();
 
   useEffect(() => {
-    const days = [
-      "Sunday",
-      "Monday",
-      "Tuesday",
-      "Wednesday",
-      "Thursday",
-      "Friday",
-      "Saturday",
-    ];
-    console.log(restaurantInfo);
-    const today = days[new Date().getDay()];
-    setCurrentDay(today.slice(0, 3).toUpperCase());
+    const today = new Intl.DateTimeFormat("en-US", {
+      weekday: "short",
+      timeZone: "America/Costa_Rica",
+    }).format(new Date());
+    setCurrentDay(today.toUpperCase());
 
     if (restaurantInfo?.location?.coordinates) {
       const [lng, lat] = restaurantInfo.location.coordinates;
@@ -52,7 +46,7 @@ const InfoModal = ({ visible, onHide, restaurantInfo }: IInfoModalProps) => {
 
   const safeTranslateDay = (rawDay?: string) => {
     if (!rawDay) return "";
-    const formattedDay = getCurrentDay(rawDay);
+    const formattedDay = getCurrentDay(normalizeOpeningDay(rawDay));
     if (!formattedDay || typeof formattedDay !== "string" || !formattedDay.trim()) {
       return rawDay;
     }
@@ -100,10 +94,10 @@ const InfoModal = ({ visible, onHide, restaurantInfo }: IInfoModalProps) => {
 
   const getCurrentDayHours = () => {
     const dayInfo = restaurantInfo?.openingTimes?.find(
-      (day) => day.day === currentDay
+      (day) => normalizeOpeningDay(day.day) === currentDay
     );
     if (!restaurantInfo?.isAvailable || !dayInfo || dayInfo.times.length === 0)
-      return t("Closed");
+      return isRestaurantOpen(restaurantInfo) ? "—" : t("Closed");
 
     return dayInfo.times
       .map((time) => {
@@ -140,8 +134,7 @@ const InfoModal = ({ visible, onHide, restaurantInfo }: IInfoModalProps) => {
             <FontAwesomeIcon
               icon={faCircle}
               className={`text-[10px] md:text-xs font-normal md:text-[16px] mr-2 ${
-                restaurantInfo?.isAvailable &&
-                getCurrentDayHours() !== t("Closed")
+                isRestaurantOpen(restaurantInfo)
                   ? "text-primary-color"
                   : "text-red-500"
               }`}

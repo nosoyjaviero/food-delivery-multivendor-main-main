@@ -1,54 +1,19 @@
 import { useTranslation } from "react-i18next";
 import { Text, View } from "react-native";
 
-import { UPDATE_AVAILABILITY } from "@/lib/apollo/mutations/rider.mutation";
-import { RIDER_PROFILE } from "@/lib/apollo/queries";
 import { useApptheme } from "@/lib/context/global/theme.context";
 import { useUserContext } from "@/lib/context/global/user.context";
-import { AuthContext } from "@/lib/context/global/auth.context";
 import SpinnerComponent from "@/lib/ui/useable-components/spinner";
 import CustomSwitch from "@/lib/ui/useable-components/switch-button";
-import { IRiderProfile } from "@/lib/utils/interfaces";
-import { MutationTuple, useMutation } from "@apollo/client";
-import { useContext, useEffect, useState } from "react";
 import { isBoolean } from "lodash";
+import useRiderAvailability from "@/lib/hooks/useRiderAvailability";
 
 const CustomDrawerHeader = () => {
   // Hook
   const { appTheme } = useApptheme();
   const { t } = useTranslation();
-  const { dataProfile, loadingProfile } = useUserContext();
-  const { logout } = useContext(AuthContext);
-  const [isRiderAvailable, setIsRiderAvailable] = useState(false);
-
-  useEffect(() => {
-    setIsRiderAvailable(dataProfile?.available || false);
-  }, [dataProfile?.available]);
-
-  // Queries
-  const [toggleAvailablity, { loading }] = useMutation(UPDATE_AVAILABILITY, {
-    refetchQueries: [
-      { query: RIDER_PROFILE, variables: { id: dataProfile?._id?.toString() } },
-    ],
-    awaitRefetchQueries: true,
-    // onCompleted: () => {
-    // Don't manually update state - let the refetch handle it through useEffect
-    // The refetch will update dataProfile and trigger the useEffect to update isRiderAvailable
-    // showMessage({
-    //   message: t(!isRiderAvailable ? "You are now online" : "You are now offline"),
-    //   type: "success",
-    // });
-    // },
-    // onError: (error) => {
-    //   showMessage({
-    //     message:
-    //       error.graphQLErrors[0]?.message ||
-    //       error?.networkError?.message ||
-    //       t("Unable to update availability"),
-    //     type: "danger",
-    //   });
-    // },
-  }) as MutationTuple<IRiderProfile | undefined, { id: string }>;
+  const { dataProfile } = useUserContext();
+  const { available, busy, toggle } = useRiderAvailability();
 
   return (
     <View
@@ -112,27 +77,13 @@ const CustomDrawerHeader = () => {
         >
           {t("Availability")}
         </Text>
-        {loading || loadingProfile ? (
+        {busy ? (
           <SpinnerComponent color={appTheme.secondaryTextColor} />
         ) : (
           <CustomSwitch
-            value={isRiderAvailable}
-            isDisabled={loading}
-            onToggle={async () => {
-              try {
-                if (!dataProfile?._id?.toString()) {
-                  await logout();
-                  return;
-                }
-
-                await toggleAvailablity({
-                  variables: { id: dataProfile?._id?.toString() ?? "" },
-                });
-              } catch (error) {
-                // Error is already handled in the mutation's onError callback
-                console.error("Toggle availability error:", error);
-              }
-            }}
+            value={available}
+            isDisabled={busy || !dataProfile}
+            onToggle={() => void toggle()}
           />
         )}
 

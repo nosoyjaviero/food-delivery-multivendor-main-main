@@ -26,12 +26,14 @@ import { useUserAddress } from "@/lib/context/address/address.context";
 import { useAuth } from "@/lib/context/auth/auth.context";
 import { useConfig } from "@/lib/context/configuration/configuration.context";
 import useLocation from "@/lib/hooks/useLocation";
+import useGeocoding from "@/lib/hooks/useGeocoding";
 import useSetUserCurrentLocation from "@/lib/hooks/useSetUserCurrentLocation";
 import useUser from "@/lib/hooks/useUser";
 import { useSearchUI } from "@/lib/context/search/search.context";
 import useNearByRestaurantsPreview from "@/lib/hooks/useNearByRestaurantsPreview";
 
 import Logo from "@/lib/utils/assets/svg/Logo";
+import { useMultiVendorAppearance } from "@/lib/context/multivendor-appearance";
 
 import { AnimatePresence, motion } from "framer-motion";
 
@@ -76,8 +78,13 @@ import { getModeHomeRoute } from "@/lib/mode/routes";
 import VendorModeToggle from "@/lib/ui/useable-components/vendor-mode-toggle";
 import { FiMoon, FiSun, FiUser } from "react-icons/fi";
 import { isMarketplaceLandingPath } from "@/lib/ui/screens/unprotected/landing/landing-state";
+import {
+  getAddressDisplayName,
+  isCoordinateAddress,
+} from "@/lib/utils/address-display";
 
 const AppTopbar = ({ handleModalToggle }: IAppBarProps) => {
+  const appearance = useMultiVendorAppearance();
   // State for cart sidebar
   const [isCartOpen, setIsCartOpen] = useState(false);
   const [isUserAddressModalOpen, setIsUserAddressModalOpen] = useState(false);
@@ -118,6 +125,7 @@ const AppTopbar = ({ handleModalToggle }: IAppBarProps) => {
   } = useUser();
   const { userAddress, setUserAddress } = useUserAddress();
   const { getCurrentLocation } = useLocation();
+  const { getAddress } = useGeocoding();
   const { onSetUserLocation } = useSetUserCurrentLocation();
   const {
     authToken,
@@ -203,6 +211,51 @@ const AppTopbar = ({ handleModalToggle }: IAppBarProps) => {
   };
 
   const { showToast } = useContext(ToastContext);
+  useEffect(() => {
+    const coordinates = userAddress?.location?.coordinates;
+    if (
+      !userAddress ||
+      !isCoordinateAddress(userAddress.deliveryAddress) ||
+      !coordinates
+    ) {
+      return;
+    }
+
+    let active = true;
+    const [longitude, latitude] = coordinates;
+    void getAddress(latitude, longitude)
+      .then(({ formattedAddress }) => {
+        if (!active) return;
+        const resolvedAddress = {
+          ...userAddress,
+          deliveryAddress: formattedAddress,
+        };
+        setUserAddress(resolvedAddress);
+        if (!resolvedAddress._id) {
+          onUseLocalStorage(
+            "save",
+            USER_CURRENT_LOCATION_LS_KEY,
+            JSON.stringify(resolvedAddress),
+          );
+        }
+      })
+      .catch((error: unknown) => {
+        if (!active) return;
+        showToast({
+          type: "info",
+          title: "Address lookup",
+          message:
+            error instanceof Error
+              ? error.message
+              : "Unable to resolve the saved location.",
+        });
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [getAddress, setUserAddress, showToast, userAddress]);
+
   const onLogout = () => {
     flushSync(() => {
       setLogoutConfirmationVisible(false);
@@ -423,13 +476,16 @@ const AppTopbar = ({ handleModalToggle }: IAppBarProps) => {
                     onClick={logoClickHandler}
                     className={`flex shrink-0 cursor-pointer items-center text-xl font-bold text-gray-900 dark:text-white ${isMarketplaceLanding ? "md:origin-left md:scale-110" : ""}`}
                   >
-                    <Logo fillColor="#000000" darkmode="#FFFFFFFF" />
+                    {appearance ? appearance.logo
+                      ? <img src={appearance.logo} alt={appearance.name} className="max-h-12 max-w-[190px] object-contain" />
+                      : <span>{appearance.name}</span>
+                      : <Logo fillColor="#000000" darkmode="#FFFFFFFF" />}
                   </div>
                 )}
                 {!isSearchFocused && !isMarketplaceLanding && (
                   <button
                     type="button"
-                    title={userAddress?.deliveryAddress || ""}
+                    title={getAddressDisplayName(userAddress)}
                     className="hidden min-h-11 min-w-0 max-w-[220px] items-center gap-2 rounded-xl px-1.5 text-left transition-colors duration-200 hover:bg-dispatch-map focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-color lg:flex xl:max-w-[280px]"
                     onClick={onHandleAddressModelVisibility}
                   >
@@ -438,9 +494,9 @@ const AppTopbar = ({ handleModalToggle }: IAppBarProps) => {
                     </div>
                     <span
                       className="min-w-0 truncate text-sm font-normal leading-6 text-dispatch-ink"
-                      title={userAddress?.deliveryAddress || ""}
+                      title={getAddressDisplayName(userAddress)}
                     >
-                      {fittedAddress(userAddress?.deliveryAddress)}
+                      {fittedAddress(getAddressDisplayName(userAddress))}
                     </span>
                     <div className="flex shrink-0 items-center">
                       <FontAwesomeIcon
@@ -762,13 +818,13 @@ const AppTopbar = ({ handleModalToggle }: IAppBarProps) => {
 
             {!isMarketplaceLanding &&
               !isSearchFocused &&
-              userAddress?.deliveryAddress && (
+              getAddressDisplayName(userAddress) && (
                 <div className="mb-2.5 mt-0.5 flex items-center gap-2 lg:hidden">
                   <button
                     type="button"
                     className="flex h-11 min-w-0 flex-1 items-center gap-2.5 rounded-xl border border-dispatch-line bg-dispatch-surface px-3 text-left transition-colors duration-200 hover:border-primary-color hover:bg-primary-light focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-color dark:border-gray-700 dark:bg-gray-800"
                     onClick={onHandleAddressModelVisibility}
-                    title={userAddress?.deliveryAddress || ""}
+                    title={getAddressDisplayName(userAddress)}
                   >
                     <div className="flex shrink-0 items-center text-primary-dark">
                       <LocationSvg width={18} height={18} />
@@ -779,9 +835,9 @@ const AppTopbar = ({ handleModalToggle }: IAppBarProps) => {
                       </span>
                       <p
                         className="truncate text-sm font-semibold text-dispatch-ink dark:text-white"
-                        title={userAddress?.deliveryAddress || ""}
+                        title={getAddressDisplayName(userAddress)}
                       >
-                        {userAddress?.deliveryAddress}
+                        {getAddressDisplayName(userAddress)}
                       </p>
                     </div>
                     <div className="flex shrink-0 items-center">

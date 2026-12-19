@@ -93,6 +93,7 @@ export interface IOrderTrackingDetail {
   isPriority?: boolean;
   orderStatus: string;
   deliveryCharges: number;
+  requestedVehicle?: "bicycle" | "motorbike" | "car" | null;
   instructions: string;
   tipping: number;
   taxationAmount: number;

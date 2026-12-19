@@ -1,10 +1,15 @@
 "use client";
-import type { FC } from "react";
+import { useEffect, useState, type FC } from "react";
 import { HomeSvg, MenuSvg, OfficeSvg, OtherSvg } from "@/lib/utils/assets/svg";
 import TextComponent from "@/lib/ui/useable-components/text-field";
 import { IAddressItemProps } from "@/lib/utils/interfaces/profile.interface";
 import { useTranslations } from "next-intl";
 import AppartmentSvg from "@/lib/utils/assets/svg/apartment";
+import useGeocoding from "@/lib/hooks/useGeocoding";
+import {
+  getAddressDisplayName,
+  isCoordinateAddress,
+} from "@/lib/utils/address-display";
 
 const AddressItem: FC<IAddressItemProps> = ({
   address,
@@ -15,6 +20,45 @@ const AddressItem: FC<IAddressItemProps> = ({
   onEditAddress,
 }) => {
   const t = useTranslations();
+  const { getAddress } = useGeocoding();
+  const [resolvedAddress, setResolvedAddress] = useState("");
+  const longitude = address.location?.coordinates?.[0];
+  const latitude = address.location?.coordinates?.[1];
+
+  useEffect(() => {
+    if (
+      !isCoordinateAddress(address.deliveryAddress) ||
+      longitude === undefined ||
+      latitude === undefined
+    ) {
+      setResolvedAddress("");
+      return;
+    }
+
+    let active = true;
+    void getAddress(Number(latitude), Number(longitude))
+      .then(({ formattedAddress }) => {
+        if (active) setResolvedAddress(formattedAddress);
+      })
+      .catch((error: unknown) => {
+        if (active) {
+          console.warn(
+            "Unable to resolve a saved address with the map provider.",
+            error,
+          );
+        }
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [
+    address.deliveryAddress,
+    getAddress,
+    latitude,
+    longitude,
+  ]);
+
   return (
     <div
       key={address?._id}
@@ -38,7 +82,7 @@ const AddressItem: FC<IAddressItemProps> = ({
             className="font-medium md:text-lg text-base dark:text-gray-100"
           />
           <TextComponent
-            text={address?.deliveryAddress || "N/A"}
+            text={getAddressDisplayName(address, resolvedAddress) || "N/A"}
             className="md:text-base text-sm dark:text-gray-300"
           />
           <TextComponent

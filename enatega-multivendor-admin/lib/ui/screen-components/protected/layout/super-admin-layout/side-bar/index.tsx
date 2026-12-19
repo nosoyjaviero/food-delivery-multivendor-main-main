@@ -18,12 +18,14 @@ import {
   faCog,
   faHome,
   faSliders,
+  faTaxi,
   faUpRightFromSquare,
   faWallet,
 } from '@fortawesome/free-solid-svg-icons';
 
 // Constants and Utiils
 import useCheckAllowedRoutes from '@/lib/hooks/useCheckAllowedRoutes';
+import { useUserContext } from '@/lib/hooks/useUser';
 
 // Components
 import SidebarItem from './side-bar-item';
@@ -54,6 +56,7 @@ function SuperAdminSidebar({ children }: IGlobalComponentProps) {
 export default function MakeSidebar() {
   // Hooks
   const t = useTranslations();
+  const { user } = useUserContext();
 
   // Contexts
   const { isSuperAdminSidebarVisible } =
@@ -76,6 +79,15 @@ export default function MakeSidebar() {
       isParent: true,
       icon: faHome,
       isClickable: true,
+    },
+    {
+      text: 'Visual Editor',
+      label: t('VisualEditor.openEditor'),
+      route: '/visual-editor',
+      isParent: true,
+      icon: faSliders,
+      isClickable: true,
+      shouldShow: () => user?.userType === 'ADMIN',
     },
     {
       text: 'General',
@@ -118,6 +130,15 @@ export default function MakeSidebar() {
       shouldShow: function () {
         return this.subMenu ? this.subMenu.length > 0 : false;
       },
+    },
+    {
+      text: 'Taxi',
+      label: t('Taxi.menu'),
+      route: '/general/taxi',
+      isParent: true,
+      icon: faTaxi,
+      isClickable: true,
+      shouldShow: () => user?.userType === 'ADMIN',
     },
     {
       text: 'Management',

@@ -11,7 +11,7 @@ const FooterLinkItem: React.FC<Link> = ({ label, link, internal }) => {
     if (internal) {
       router.push(link);
     } else {
-      window.open(link, "_blank");
+      window.open(link, "_blank", "noopener,noreferrer");
     }
   }
 

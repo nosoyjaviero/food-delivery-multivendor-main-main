@@ -14,14 +14,17 @@ export const BannerSchema = Yup.object().shape({
   action: Yup.object()
     .shape({
       label: Yup.string().required('Required'),
-      code: Yup.string().required('Required'),
+      code: Yup.string().defined(),
     })
-    .required('Required'),
+    .nullable(),
   screen: Yup.object()
     .shape({
       label: Yup.string().required('Required'),
       code: Yup.string().required('Required'),
     })
-    .required('Required'),
+    .nullable()
+    .when('action', ([action], schema) =>
+      action?.code ? schema.required('Required') : schema
+    ),
   file: Yup.string().required('Required'),
 });

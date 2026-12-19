@@ -11,6 +11,7 @@ import React, { useEffect, useState } from "react";
 import {
   ApolloCache,
   ApolloError,
+  gql,
   useMutation,
   useQuery,
 } from "@apollo/client";
@@ -52,12 +53,8 @@ import {
 } from "@/lib/utils/interfaces";
 
 // Types
-import { OrderTypes } from "@/lib/utils/types/order";
-
 // Methods
 import {
-  calculateAmount,
-  calculateDistance,
   checkPaymentMethod,
 } from "@/lib/utils/methods";
 
@@ -66,6 +63,7 @@ import { onUseLocalStorage } from "@/lib/utils/methods/local-storage";
 import Image from '@/lib/ui/useable-components/safe-image';
 import { useTranslations } from "next-intl";
 import { GET_TIPS } from "@/lib/api/graphql/queries/tipping";
+import { hydrateMultiVendorCart } from "@/lib/mode/multiVendorCart";
 
 //Coupon localStorage Keys
 const COUPON_STORAGE_KEY = "applied_coupon";
@@ -74,6 +72,19 @@ const COUPON_APPLIED_STORAGE_KEY = "is_coupon_applied";
 const COUPON_RESTAURANT_KEY = "coupon_restaurant_id";
 const PENDING_STRIPE_ORDER_ID_KEY = "pending_stripe_order_id";
 const PENDING_STRIPE_STARTED_AT_KEY = "pending_stripe_started_at";
+
+type RiderVehicle = "bicycle" | "motorbike" | "car";
+type RiderRates = Record<RiderVehicle, string>;
+
+const PUBLIC_RIDER_RATES = gql`
+  query PublicRiderRates {
+    publicRiderRates { bicycle motorbike car }
+  }
+`;
+
+const isValidCoordinate = ({ lat, lng }: { lat: number; lng: number }) =>
+  Number.isFinite(lat) && Number.isFinite(lng) &&
+  Math.abs(lat) <= 90 && Math.abs(lng) <= 180 && !(lat === 0 && lng === 0);
 
 const getMapsApiBaseUrl = () =>
   (
@@ -90,15 +101,13 @@ export default function OrderCheckoutScreen() {
   const [isUserAddressModalOpen, setIsUserAddressModalOpen] = useState(false);
   // const [isOpen, setIsOpen] = useState(false);
   const [deliveryType, setDeliveryType] = useState("Delivery");
-  const [deliveryCharges, setDeliveryCharges] = useState(0);
   const [isPickUp, setIsPickUp] = useState(false);
+  const [selectedVehicle, setSelectedVehicle] = useState<RiderVehicle | null>(null);
   const [selectedTip, setSelectedTip] = useState("");
-  const [distance, setDistance] = useState("0.0");
   const [shouldLeaveAtDoor, setShouldLeaveAtDoor] = useState(false);
   const [paymentMethod, setPaymentMethod] = useState(
     PAYMENT_METHOD_LIST[0].value,
   );
-  const [taxValue, setTaxValue] = useState();
   const [routeCoordinates, setRouteCoordinates] = useState<
     { lat: number; lng: number }[]
   >([]);
@@ -112,7 +121,7 @@ export default function OrderCheckoutScreen() {
 
   // Hooks
   const router = useRouter();
-  const { CURRENCY_SYMBOL, CURRENCY, DELIVERY_RATE, COST_TYPE, SERVER_URL } =
+  const { CURRENCY_SYMBOL, CURRENCY, SERVER_URL } =
     useConfig();
   const { authToken, setIsAuthModalVisible } = useAuth();
   const { showToast } = useToast();
@@ -126,10 +135,17 @@ export default function OrderCheckoutScreen() {
     loadingProfile,
   } = useUser();
 
-  console.log(cart, "cart");
   const { userAddress } = useUserAddress();
+  const {
+    data: riderRatesData,
+    loading: riderRatesLoading,
+    error: riderRatesError,
+    refetch: refetchRiderRates,
+  } = useQuery<{ publicRiderRates: RiderRates }>(PUBLIC_RIDER_RATES, {
+    fetchPolicy: "network-only",
+  });
   const restaurantFromLocalStorage = localStorage.getItem("restaurant");
-  const { data: restaurantData } = useRestaurant(restaurantId || "") || {
+  const { data: restaurantData, loading: restaurantLoading, error: restaurantError, refetch: refetchRestaurant } = useRestaurant(restaurantId || "") || {
     data: restaurantFromLocalStorage
       ? JSON.parse(restaurantFromLocalStorage)
       : null,
@@ -328,6 +344,31 @@ export default function OrderCheckoutScreen() {
   }, [restaurantId, isCouponApplied]);
   // Use local restaurant data if GraphQL data is not available
   const finalRestaurantData = restaurantData || localRestaurantData;
+  const currentRestaurant = restaurantData?.restaurant;
+  const riderRates = riderRatesData?.publicRiderRates;
+  const ratesValid = !!riderRates && (["bicycle", "motorbike", "car"] as const).every(
+    (vehicle) => typeof riderRates[vehicle] === "string" &&
+      /^(?:0|[1-9]\d{0,7})(?:\.\d{1,2})?$/.test(riderRates[vehicle]),
+  );
+  const selectedRate = selectedVehicle ? riderRatesData?.publicRiderRates[selectedVehicle] : undefined;
+  const rateReady = isPickUp || (
+    !riderRatesLoading && !riderRatesError && ratesValid && typeof selectedRate === "string"
+  );
+  const deliveryCharges = currentRestaurant?.freeDelivery || !rateReady || isPickUp
+    ? 0
+    : Number(selectedRate);
+  const taxValue = currentRestaurant?.tax;
+  const expectedCart = currentRestaurant ? hydrateMultiVendorCart(cart, currentRestaurant) : [];
+  const pricesReady = !restaurantLoading && !restaurantError &&
+    typeof taxValue === "number" && Number.isFinite(taxValue) && taxValue >= 0 && taxValue <= 100 &&
+    !!currentRestaurant && cart.length > 0 && cart.every((item, index) =>
+    item.price !== undefined && Number.isFinite(Number(item.price)) && Number(item.price) >= 0 &&
+    !(item.addons?.length) && Number(item.price) === Number(expectedCart[index]?.price) &&
+    currentRestaurant.categories?.some((category: { foods: { _id: string; variations: { _id: string }[] }[] }) =>
+      category.foods.some((food) => food._id === item._id &&
+        food.variations.some((variation) => variation._id === item.variation._id))),
+  );
+  const checkoutCopy = (key: string, fallback: string) => t.has(key) ? t(key) : fallback;
 
   // Ref
   // const contentRef = useRef<HTMLDivElement>(null);
@@ -339,14 +380,14 @@ export default function OrderCheckoutScreen() {
    */
   const origin = {
     lat:
-      Number(finalRestaurantData?.restaurant?.location?.coordinates?.[1]) || 0,
+      Number(finalRestaurantData?.restaurant?.location?.coordinates?.[1] ?? NaN),
     lng:
-      Number(finalRestaurantData?.restaurant?.location?.coordinates?.[0]) || 0,
+      Number(finalRestaurantData?.restaurant?.location?.coordinates?.[0] ?? NaN),
   };
 
   const destination = {
-    lat: Number(userAddress?.location?.coordinates?.[1]) || 0,
-    lng: Number(userAddress?.location?.coordinates?.[0]) || 0,
+    lat: Number(userAddress?.location?.coordinates?.[1] ?? NaN),
+    lng: Number(userAddress?.location?.coordinates?.[0] ?? NaN),
   };
 
   const [orderInstructions, setOrderInstructions] = useState<string | null>(
@@ -385,10 +426,8 @@ export default function OrderCheckoutScreen() {
 
   useEffect(() => {
     if (
-      !origin.lat ||
-      !origin.lng ||
-      !destination.lat ||
-      !destination.lng
+      !isValidCoordinate(origin) ||
+      !isValidCoordinate(destination)
     ) {
       setRouteCoordinates([]);
       setRouteRoadNames([]);
@@ -484,30 +523,6 @@ export default function OrderCheckoutScreen() {
   );
 
   console.log("Tipps from admin:", tipData);
-  // Handlers
-  const onInit = () => {
-    if (!finalRestaurantData) return;
-
-    // Set Tax
-    setTaxValue(finalRestaurantData?.restaurant?.tax);
-    // Delivery Charges
-    onInitDeliveryCharges();
-  };
-
-  // Update tax value when restaurant data is loaded
-  useEffect(() => {
-    if (finalRestaurantData?.restaurant?.tax !== undefined) {
-      setTaxValue(finalRestaurantData.restaurant.tax);
-    }
-  }, [finalRestaurantData]);
-
-  // Initialize tax value on component mount
-  useEffect(() => {
-    if (!taxValue && finalRestaurantData?.restaurant?.tax !== undefined) {
-      setTaxValue(finalRestaurantData.restaurant.tax);
-    }
-  }, [finalRestaurantData, taxValue]);
-
   useEffect(() => {
     const savedCoupon = localStorage.getItem("appliedCoupon");
 
@@ -517,29 +532,6 @@ export default function OrderCheckoutScreen() {
       setIsCouponApplied(true); // ← VERY IMPORTANT
     }
   }, []);
-
-  const onInitDeliveryCharges = () => {
-    const latOrigin =
-      Number(finalRestaurantData?.restaurant?.location?.coordinates?.[1]) || 0;
-    const lonOrigin =
-      Number(finalRestaurantData?.restaurant?.location?.coordinates?.[0]) || 0;
-    const latDest = userAddress?.location?.coordinates?.[1] || 0;
-    const longDest = userAddress?.location?.coordinates?.[0] || 0;
-
-    console.log("Restaurant:", latOrigin, lonOrigin);
-    console.log("User:", latDest, longDest);
-
-    const distance = calculateDistance(latOrigin, lonOrigin, latDest, longDest);
-    console.log("Distance (km):", distance);
-
-    let amount = calculateAmount(
-      COST_TYPE as OrderTypes.TCostType,
-      DELIVERY_RATE,
-      distance,
-    );
-    setDistance(distance.toFixed(2));
-    setDeliveryCharges(amount > 0 ? amount : DELIVERY_RATE);
-  };
 
   // const togglePriceSummary = () => {
   //   setIsOpen((prev) => !prev);
@@ -677,9 +669,26 @@ export default function OrderCheckoutScreen() {
       return false;
     }
 
-    const delivery = isPickUp ? 0 : deliveryCharges;
+    if (!isPickUp && !selectedVehicle && ratesValid && !riderRatesError) {
+      showToast({
+        title: checkoutCopy("checkout_choose_vehicle", "Choose delivery vehicle"),
+        message: checkoutCopy("checkout_select_vehicle_required", "Select a vehicle before ordering."),
+        type: "warn",
+      });
+      return false;
+    }
+
+    if (!pricesReady || !rateReady) {
+      showToast({
+        title: t("restaurant_label"),
+        message: checkoutCopy("checkout_pricing_unavailable", "Prices or delivery fee are unavailable. Please try again."),
+        type: "error",
+      });
+      return false;
+    }
+
     if (
-      Number(calculatePrice(delivery, true)) <
+      Number(calculatePrice(0)) <
       (finalRestaurantData.restaurant.minimumOrder || 0)
     ) {
       showToast({
@@ -690,12 +699,13 @@ export default function OrderCheckoutScreen() {
       return false;
     }
 
-    if (!userAddress) {
+    if (!userAddress || !userAddress.deliveryAddress?.trim() || !isValidCoordinate(destination)) {
       showToast({
         title: t("missing_address"),
         message: t("Select_your_address_prompt"),
         type: "warn",
       });
+      if (!isPickUp) setIsUserAddressModalOpen(true);
       return false;
     }
 
@@ -780,13 +790,13 @@ export default function OrderCheckoutScreen() {
       return;
     }
 
-    if (!validateOrder()) {
-      return;
-    }
-
     // if false then select the address
     if (!isAddressSelectedOnce && deliveryType === "Delivery") {
       setIsUserAddressModalOpen(true);
+      return;
+    }
+
+    if (!validateOrder()) {
       return;
     }
 
@@ -820,6 +830,8 @@ export default function OrderCheckoutScreen() {
           orderDate: new Date(),
           isPickedUp: isPickUp,
           deliveryCharges: isPickUp ? 0 : deliveryCharges,
+          requestedVehicle: isPickUp ? null : selectedVehicle,
+          quotedRiderRate: isPickUp ? null : selectedRate,
         },
       });
     } else {
@@ -839,7 +851,7 @@ export default function OrderCheckoutScreen() {
       onUseLocalStorage("delete", COUPON_TEXT_STORAGE_KEY);
       onUseLocalStorage("delete", COUPON_APPLIED_STORAGE_KEY);
       onUseLocalStorage("delete", COUPON_RESTAURANT_KEY);
-      router.replace(`/order/${data.placeOrder._id}/tracking`);
+      router.replace(`/order/${data.placeOrder.orderId}/tracking`);
     } else if (paymentMethod === "PAYPAL") {
       clearCart();
       onUseLocalStorage("delete", COUPON_STORAGE_KEY);
@@ -893,6 +905,18 @@ export default function OrderCheckoutScreen() {
   }
 
   function onError(error: ApolloError) {
+    if (error.graphQLErrors.some((item) =>
+      item.extensions?.code === "RIDER_RATE_CHANGED" ||
+      item.extensions?.code === "DELIVERY_PRICE_CHANGED"
+    )) {
+      setSelectedVehicle(null);
+      void refetchRiderRates().catch((refetchError: unknown) =>
+        console.error("Could not reload rider rates:", refetchError),
+      );
+      void refetchRestaurant?.().catch((refetchError: unknown) =>
+        console.error("Could not reload restaurant delivery settings:", refetchError),
+      );
+    }
     showToast({
       title: "Error",
       message:
@@ -921,9 +945,8 @@ export default function OrderCheckoutScreen() {
     if (tax === 0) {
       return tax.toFixed(2);
     }
-    const delivery = isPickUp ? 0 : deliveryCharges;
-    const amount = +calculatePrice(delivery, true);
-    const taxAmount = ((amount / 100) * tax).toFixed(2);
+    const amount = +calculatePrice(0);
+    const taxAmount = (Math.round((Math.round(amount * 100) * Math.round(tax * 100)) / 10000) / 100).toFixed(2);
     return taxAmount;
   }
 
@@ -959,13 +982,6 @@ export default function OrderCheckoutScreen() {
     ? PAYMENT_METHOD_LIST.filter((method) => method.value === "COD")
     : PAYMENT_METHOD_LIST;
 
-  // Use Effect
-  useEffect(() => {
-    if (finalRestaurantData?.restaurant) {
-      onInit();
-    }
-  }, [finalRestaurantData]);
-
   return (
     <>
       {/* <!-- Header with map and navigation --> */}
@@ -982,6 +998,11 @@ export default function OrderCheckoutScreen() {
         {routeError && (
           <p role="status" className="bg-white/90 p-2 text-center text-sm text-red-700">
             {routeError}
+          </p>
+        )}
+        {currentRestaurant && !isValidCoordinate(origin) && (
+          <p role="status" className="bg-white/90 p-2 text-center text-sm text-gray-700">
+            {checkoutCopy("checkout_restaurant_location_missing", "The business location is not configured; the route is unavailable.")}
           </p>
         )}
       </div>
@@ -1083,8 +1104,63 @@ export default function OrderCheckoutScreen() {
                     </span>
                   </p>
                 </div>
+                {deliveryType === "Delivery" && (
+                  <button
+                    type="button"
+                    className="mb-2 font-semibold text-secondary-color underline"
+                    onClick={() => setIsUserAddressModalOpen(true)}
+                  >
+                    {checkoutCopy("checkout_choose_address", "Select or change delivery address")}
+                  </button>
+                )}
               </div>
             </div>
+
+            {!isPickUp && (
+              <fieldset className="bg-white dark:bg-gray-800 p-4 rounded-lg mb-4 border border-gray-300 dark:border-gray-700">
+                <legend className="font-semibold px-1">
+                  {checkoutCopy("checkout_choose_vehicle", "Choose delivery vehicle")}
+                </legend>
+                {riderRatesLoading ? (
+                  <p>{checkoutCopy("checkout_loading_vehicles", "Loading delivery rates...")}</p>
+                ) : riderRatesError || !ratesValid || !riderRates ? (
+                  <div role="alert">
+                    <p>{checkoutCopy("checkout_vehicle_rates_error", "Could not load delivery rates.")}</p>
+                    <button type="button" className="underline" onClick={() => {
+                      void refetchRiderRates().catch((error: unknown) =>
+                        console.error("Could not reload rider rates:", error),
+                      );
+                    }}>
+                      {checkoutCopy("checkout_retry_rates", "Retry")}
+                    </button>
+                  </div>
+                ) : (
+                  <div className="grid gap-2 sm:grid-cols-3">
+                    {([
+                      ["bicycle", checkoutCopy("checkout_vehicle_bicycle", "Bicycle")],
+                      ["motorbike", checkoutCopy("checkout_vehicle_motorbike", "Motorbike")],
+                      ["car", checkoutCopy("checkout_vehicle_car", "Car")],
+                    ] as const).map(([vehicle, label]) => (
+                      <label key={vehicle} className="flex items-center gap-2 rounded-lg border p-3">
+                        <input
+                          type="radio"
+                          name="rider-vehicle"
+                          value={vehicle}
+                          checked={selectedVehicle === vehicle}
+                          disabled={loadingOrderMutation}
+                          onChange={() => setSelectedVehicle(vehicle)}
+                        />
+                        <span>{label}: {CURRENCY_SYMBOL}{riderRates[vehicle]}</span>
+                      </label>
+                    ))}
+                  </div>
+                )}
+                <p className="mt-2 text-sm">
+                  {checkoutCopy("checkout_vehicle_note", "Assignment is not automatic yet.")}
+                  {currentRestaurant?.freeDelivery && ` ${checkoutCopy("checkout_vehicle_free_delivery", "Delivery is free for you; the business covers the rider rate, pending settlement.")}`}
+                </p>
+              </fieldset>
+            )}
 
             {/* <!-- Leave at Door --> */}
             <div
@@ -1157,7 +1233,9 @@ export default function OrderCheckoutScreen() {
                         </div>
                         <p className="text-secondary-color font-semibold text-sm sm:text-base md:text-[11px] lg:text-[12px] xl:text-[14px]">
                           {CURRENCY_SYMBOL}
-                          {item.price}
+                          {item.price != null && Number.isFinite(Number(item.price))
+                            ? (Number(item.price) * item.quantity).toFixed(2)
+                            : t("not_available_label")}
                         </p>
                       </div>
                     </div>
@@ -1366,18 +1444,18 @@ export default function OrderCheckoutScreen() {
                 </span>
                 <span className="font-inter text-gray-900 dark:text-white leading-5">
                   {CURRENCY_SYMBOL}
-                  {calculatePrice(0)}
+                  {pricesReady ? calculatePrice(0) : t("not_available_label")}
                 </span>
               </div>
 
               {deliveryType === "Delivery" && (
                 <div className="flex justify-between mb-1 text-xs lg:text-[14px]">
                   <span className="font-inter text-gray-900 dark:text-white leading-5">
-                    {t("delivery_with_distance_label")} ({distance} km)
+                    {checkoutCopy("checkout_fixed_delivery_fee", "Delivery fee")}
                   </span>
                   <span className="font-inter text-gray-900  dark:text-white leading-5">
                     {CURRENCY_SYMBOL}
-                    {deliveryCharges.toFixed()}
+                    {rateReady ? deliveryCharges.toFixed(2) : t("not_available_label")}
                   </span>
                 </div>
               )}
@@ -1440,7 +1518,7 @@ export default function OrderCheckoutScreen() {
 
               <div className="flex justify-between font-semibold mb-4 text-xs lg:text-[16px] dark:text-white ">
                 <span>{t("total_sum_label")}</span>
-                <span>{`${CURRENCY_SYMBOL} ${calculateTotal()}`}</span>
+                <span>{pricesReady && rateReady ? `${CURRENCY_SYMBOL} ${calculateTotal()}` : t("not_available_label")}</span>
               </div>
 
               <button
@@ -1477,21 +1555,18 @@ export default function OrderCheckoutScreen() {
                 </span>
                 <span className="font-inter text-gray-900 dark:text-white leading-5">
                   {CURRENCY_SYMBOL}
-                  {calculatePrice(0)}
+                  {pricesReady ? calculatePrice(0) : t("not_available_label")}
                 </span>
               </div>
 
               {deliveryType === "Delivery" && (
                 <div className="flex justify-between mb-1 text-xs lg:text-[12px]">
                   <span className="font-inter text-gray-900 dark:text-white leading-5">
-                    {t("delivery_with_distance_label", {
-                      distance,
-                      unit: t("km_unit"),
-                    })}
+                    {checkoutCopy("checkout_fixed_delivery_fee", "Delivery fee")}
                   </span>
                   <span className="font-inter text-gray-900 dark:text-white leading-5">
                     {CURRENCY_SYMBOL}
-                    {deliveryCharges.toFixed()}
+                    {rateReady ? deliveryCharges.toFixed(2) : t("not_available_label")}
                   </span>
                 </div>
               )}
@@ -1553,7 +1628,7 @@ export default function OrderCheckoutScreen() {
 
               <div className="flex justify-between font-semibold mb-4 text-xs lg:text-[14px ] dark:text-white">
                 <span>{t("total_sum_label")}</span>
-                <span>{`${CURRENCY_SYMBOL} ${calculateTotal()}`}</span>
+                <span>{pricesReady && rateReady ? `${CURRENCY_SYMBOL} ${calculateTotal()}` : t("not_available_label")}</span>
               </div>
 
               <button
@@ -1689,8 +1764,8 @@ export default function OrderCheckoutScreen() {
         visible={isUserAddressModalOpen}
         onHide={() => {
           setIsUserAddressModalOpen(false);
-          setIsAddressSelectedOnce(true);
         }}
+        onConfirm={() => setIsAddressSelectedOnce(true)}
       />
     </>
   );

@@ -1,166 +1,196 @@
 "use client";
-import { FC, useEffect, useMemo, useRef } from "react";
-import { GoogleMap, Marker , useLoadScript } from "@react-google-maps/api";
+
+import { useEffect, useRef, useState } from "react";
+import * as maplibregl from "maplibre-gl";
+import "maplibre-gl/dist/maplibre-gl.css";
+import { useRouter } from "next/navigation";
+import { useTheme } from "@/lib/providers/ThemeProvider";
+import { configureMapLibreWorker } from "@/lib/utils/configureMapLibreWorker";
 import Loader from "./Loader";
 import DisplayError from "./DisplayError";
-import { useRouter } from "next/navigation";
-import './map.css'
-import { darkMapStyle } from "@/lib/utils/mapStyles/mapStyle";
-import { useTheme } from "@/lib/providers/ThemeProvider";
+import "./map.css";
+
+interface MapItem {
+  _id: string;
+  name: string;
+  slug: string;
+  shopType?: string;
+  location?: { coordinates?: [number, number] };
+  image?: string;
+}
 
 interface MapProps {
-  apiKey: string;
-  data: Array<{
-    _id: string;
-    name: string;
-    location: { coordinates: [number, number] };
-    image: string;
-    address: string;
-  }>;
+  data: MapItem[];
   center: { lat: number; lng: number } | null;
 }
 
-const Map: FC<MapProps> = ({ apiKey, data, center }) => {
+const LIGHT_STYLE = "https://tiles.openfreemap.org/styles/liberty";
+const DARK_STYLE = "https://tiles.openfreemap.org/styles/dark";
+const DEFAULT_CENTER = { lat: 33.6844, lng: 73.0479 };
+
+const Map = ({ data, center }: MapProps) => {
   const router = useRouter();
-  const mapRef = useRef<google.maps.Map | null>(null);
   const { theme } = useTheme();
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const mapRef = useRef<maplibregl.Map | null>(null);
+  const markersRef = useRef<maplibregl.Marker[]>([]);
+  const dataRef = useRef(data);
+  const centerRef = useRef(center);
+  const themeRef = useRef(theme);
+  const [mapInstance, setMapInstance] = useState<maplibregl.Map | null>(null);
+  const [isLoaded, setIsLoaded] = useState(false);
+  const [mapError, setMapError] = useState(false);
 
-  const { isLoaded, loadError } = useLoadScript({
-    googleMapsApiKey: apiKey,
-  });
-
-  const defaultCenter = useMemo(() => {
-    
-    if (data.length > 0) {
-      const [lng, lat] = data[0].location.coordinates;
-      return { lat: Number(lat), lng: Number(lng) };
-    }
-    return { lat: 33.6844, lng: 73.0479 }; // Default to Islamabad
-  }, [data]);
-
-
-  const getRedirectUrl = (item) => {
-    return `/${item.shopType === "restaurant" ? "restaurant" : "store"}/${item?.slug}/${item._id}`;
-  };
+  dataRef.current = data;
+  centerRef.current = center;
+  themeRef.current = theme;
 
   useEffect(() => {
-    if (center && mapRef.current) {
-      mapRef.current.panTo(center); 
+    if (!containerRef.current) return;
+
+    configureMapLibreWorker();
+    const firstItem = dataRef.current.find(
+      (item) => item.location?.coordinates?.length === 2,
+    );
+    const [longitude, latitude] = firstItem?.location?.coordinates ?? [
+      DEFAULT_CENTER.lng,
+      DEFAULT_CENTER.lat,
+    ];
+    const initialCenter = centerRef.current ?? {
+      lat: Number(latitude),
+      lng: Number(longitude),
+    };
+
+    const map = new maplibregl.Map({
+      container: containerRef.current,
+      style: themeRef.current === "dark" ? DARK_STYLE : LIGHT_STYLE,
+      center: [initialCenter.lng, initialCenter.lat],
+      zoom: 12,
+      attributionControl: false,
+    });
+    mapRef.current = map;
+    setMapInstance(map);
+    map.addControl(new maplibregl.NavigationControl({ showZoom: false }), "top-right");
+    map.addControl(
+      new maplibregl.AttributionControl({
+        compact: true,
+        customAttribution: "© OpenStreetMap contributors · © OpenMapTiles",
+      }),
+      "bottom-right",
+    );
+    map.on("load", () => setIsLoaded(true));
+    map.on("error", (event) => {
+      console.error("Unable to load the OpenStreetMap view.", event.error);
+      setMapError(true);
+    });
+
+    return () => {
+      markersRef.current.forEach((marker) => marker.remove());
+      markersRef.current = [];
+      map.remove();
+      mapRef.current = null;
+      setMapInstance(null);
+    };
+  }, []);
+
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !mapInstance) return;
+
+    markersRef.current.forEach((marker) => marker.remove());
+    markersRef.current = data.flatMap((item) => {
+      const coordinates = item.location?.coordinates;
+      if (
+        !coordinates ||
+        coordinates.length !== 2 ||
+        !coordinates.every((value) => Number.isFinite(Number(value)))
+      ) {
+        console.warn(`Invalid coordinates for map item: ${item.name}`);
+        return [];
+      }
+
+      const markerElement = document.createElement("button");
+      markerElement.type = "button";
+      markerElement.setAttribute("aria-label", item.name);
+      markerElement.title = item.name;
+      Object.assign(markerElement.style, {
+        display: "flex",
+        flexDirection: "column",
+        alignItems: "center",
+        border: "0",
+        background: "transparent",
+        cursor: "pointer",
+      });
+
+      if (item.image) {
+        const image = document.createElement("img");
+        image.src = item.image;
+        image.alt = "";
+        Object.assign(image.style, {
+          width: "50px",
+          height: "50px",
+          border: "2px solid white",
+          borderRadius: "50%",
+          objectFit: "cover",
+          boxShadow: "0 1px 5px rgba(0,0,0,.35)",
+        });
+        markerElement.appendChild(image);
+      } else {
+        const pin = document.createElement("span");
+        Object.assign(pin.style, {
+          width: "24px",
+          height: "24px",
+          borderRadius: "50% 50% 50% 0",
+          background: "#f4511e",
+          border: "3px solid white",
+          boxShadow: "0 2px 8px rgba(0,0,0,.35)",
+          transform: "rotate(-45deg)",
+        });
+        markerElement.appendChild(pin);
+      }
+
+      const label = document.createElement("span");
+      label.className = "map-view-marker-label";
+      label.textContent = item.name;
+      markerElement.appendChild(label);
+
+      markerElement.addEventListener("click", () => {
+        const type = item.shopType === "restaurant" ? "restaurant" : "store";
+        router.push(`/${type}/${item.slug}/${item._id}`);
+      });
+
+      return [
+        new maplibregl.Marker({ element: markerElement, anchor: "bottom" })
+          .setLngLat([Number(coordinates[0]), Number(coordinates[1])])
+          .addTo(map),
+      ];
+    });
+  }, [data, mapInstance, router]);
+
+  useEffect(() => {
+    if (center) {
+      mapRef.current?.easeTo({ center: [center.lng, center.lat] });
     }
   }, [center]);
 
-  return !isLoaded ? (
-    <Loader message="Loading Map" />
-  ) : loadError ? (
-    <DisplayError />
-  ) : (
-    <>
-    {/* Light mode */}
-    <GoogleMap
-      mapContainerClassName="block dark:hidden"
-      zoom={12} 
-      center={center || defaultCenter}
-      mapContainerStyle={{ width: "100%", height: "100vh" }}
-      options={{
-        zoomControl: false,
-        mapTypeControl: false,
-        streetViewControl: false,
-        fullscreenControl: false,
-        cameraControl: false,
-        gestureHandling: "auto",
-      }}
-      onLoad={(map) => {
-        mapRef.current = map
-      }} 
-    >
-      {data.map((restaurant, index) => {
-        const { coordinates } = restaurant.location;
-        if (!coordinates || coordinates.length !== 2) {
-          console.warn(`Invalid coordinates for restaurant: ${restaurant.name}`);
-          return null;
-        }
+  useEffect(() => {
+    mapInstance?.setStyle(theme === "dark" ? DARK_STYLE : LIGHT_STYLE);
+  }, [mapInstance, theme]);
 
-        return (
-          <Marker
-            key={index}
-            position={{
-              lat: Number(coordinates[1]),
-              lng: Number(coordinates[0]),
-            }}
-            icon={{
-              url: restaurant.image,
-              scaledSize: new window.google.maps.Size(50, 50),
-            }}
-            label={{
-              text: restaurant.name,
-              color: "#333",
-              fontSize: "12px",
-              fontWeight: "bold",
-              className: "map-view-marker-label",
-            }}
-            title={restaurant.name}
-            onClick={() => router.push(getRedirectUrl(restaurant))}
-
-          >
-          </Marker>
-        );
-      })}
-    </GoogleMap>
-
-    {/* Dark mode */}
-    <GoogleMap
-      mapContainerClassName="hidden dark:block"
-      zoom={12} 
-      center={center || defaultCenter}
-      mapContainerStyle={{ width: "100%", height: "100vh" }}
-      options={{
-        zoomControl: false, // Disable default zoom controls
-        mapTypeControl: false,
-        streetViewControl: false,
-        fullscreenControl: false,
-        cameraControl: false,
-        gestureHandling: "auto",
-        styles: theme === "dark" ? darkMapStyle : null,
-        disableDefaultUI: true,
-      }}
-      onLoad={(map) => {
-        mapRef.current = map
-      }} 
-    >
-      {data.map((restaurant, index) => {
-        const { coordinates } = restaurant.location;
-        if (!coordinates || coordinates.length !== 2) {
-          console.warn(`Invalid coordinates for restaurant: ${restaurant.name}`);
-          return null;
-        }
-
-        return (
-          <Marker
-            key={index}
-            position={{
-              lat: Number(coordinates[1]),
-              lng: Number(coordinates[0]),
-            }}
-            icon={{
-              url: restaurant.image,
-              scaledSize: new window.google.maps.Size(50, 50),
-            }}
-            label={{
-              text: restaurant.name,
-              color: "#333",
-              fontSize: "12px",
-              fontWeight: "bold",
-              className: "map-view-marker-label",
-            }}
-            title={restaurant.name}
-            onClick={() => router.push(getRedirectUrl(restaurant))}
-
-          >
-          </Marker>
-        );
-      })}
-    </GoogleMap>
-    </>
+  return (
+    <div className="relative h-screen w-full">
+      <div ref={containerRef} className="h-full w-full" />
+      {!isLoaded && !mapError && (
+        <div className="absolute inset-0 bg-white/70">
+          <Loader message="Loading map" />
+        </div>
+      )}
+      {mapError && (
+        <div className="absolute left-3 right-3 top-3 z-10">
+          <DisplayError message="No se pudo cargar el mapa. Revisa tu conexión a internet." />
+        </div>
+      )}
+    </div>
   );
 };
 

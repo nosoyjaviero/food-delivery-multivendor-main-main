@@ -3,6 +3,7 @@
 import { useQuery, useSubscription } from "@apollo/client";
 import { useMemo } from "react";
 import Link from "next/link";
+import { useTranslations } from "next-intl";
 
 import {
   SINGLE_VENDOR_ORDER_DETAILS,
@@ -37,6 +38,7 @@ export default function SingleVendorOrderTracking({
   orderId: string;
 }) {
   const { profile } = useUser();
+  const preparationText = useTranslations("OrderPreparation");
   const isLegacyObjectId = /^[a-f\d]{24}$/i.test(orderId);
   const legacyOrder = useQuery(SINGLE_VENDOR_RECENT_ACTIVE_ORDER, {
     skip: !isLegacyObjectId,
@@ -52,6 +54,7 @@ export default function SingleVendorOrderTracking({
     variables: { orderId: resolvedOrderId },
     skip: !resolvedOrderId,
     fetchPolicy: "network-only",
+    pollInterval: 10000,
   });
   const initialOrder = details.data?.orderDetailsPage?.rawOrder;
   const summaryData = details.data?.orderDetailsPage?.data;
@@ -65,7 +68,16 @@ export default function SingleVendorOrderTracking({
     initialOrder &&
     (String(subscribedOrder._id) === String(initialOrder._id) ||
       String(subscribedOrder.orderId) === String(initialOrder.orderId));
-  const order = matchesTrackedOrder
+  const preparationRank: Record<string, number> = {
+    PENDING: 0, CONFIRMED: 1, PREPARING: 2, READY_FOR_PICKUP: 3,
+    OUT_FOR_DELIVERY: 4, DELIVERED: 5, CANCELLED: 5,
+  };
+  const subscriptionIsStale =
+    matchesTrackedOrder &&
+    preparationRank[initialOrder.orderState] !== undefined &&
+    preparationRank[subscribedOrder.orderState] !== undefined &&
+    preparationRank[subscribedOrder.orderState] < preparationRank[initialOrder.orderState];
+  const order = matchesTrackedOrder && !subscriptionIsStale
     ? { ...initialOrder, ...subscribedOrder }
     : initialOrder;
   const orderStatus = getSingleVendorTrackingStatus(order);
@@ -196,6 +208,11 @@ export default function SingleVendorOrderTracking({
 
   return (
     <div className="min-h-full w-full bg-dispatch-ground pb-16 text-dispatch-ink dark:bg-gray-900 dark:text-gray-100">
+      {["PREPARING", "READY_FOR_PICKUP"].includes(order.orderState) && (
+        <p role="status" className="mx-auto my-4 max-w-6xl rounded-xl bg-primary-light p-4 text-sm font-semibold text-primary-dark">
+          {preparationText(order.orderState === "PREPARING" ? "preparing" : "ready")}
+        </p>
+      )}
       {showLiveMap && (
         <section aria-label="Order locations and delivery route">
           {destination ? (

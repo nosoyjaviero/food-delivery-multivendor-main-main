@@ -46,7 +46,7 @@ export default function StaffMain({
   const debouncedSearch = useDebounce(globalFilterValue, 500);
 
   // Query
-  const { data, loading } = useQueryGQL(GET_STAFFS_PAGINATED, {
+  const { data, loading, error } = useQueryGQL(GET_STAFFS_PAGINATED, {
     page: currentPage,
     limit: rowsPerPage,
     search: debouncedSearch || undefined,
@@ -94,6 +94,7 @@ export default function StaffMain({
 
   return (
     <div className="p-3">
+      {error && <p role="alert" className="mb-3 text-red-600">{error.message}</p>}
       <Table
         header={
           <StaffTableHeader

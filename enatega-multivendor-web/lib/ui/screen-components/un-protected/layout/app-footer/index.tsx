@@ -6,16 +6,39 @@ import { useTranslations } from "next-intl";
 import { usePathname } from "next/navigation";
 import Link from "next/link";
 import { isMarketplaceLandingPath } from "@/lib/ui/screens/unprotected/landing/landing-state";
+import { useMultiVendorAppearance } from "@/lib/context/multivendor-appearance";
 
 const AppFooter = () => {
   const t = useTranslations();
   const pathname = usePathname();
+  const appearance = useMultiVendorAppearance();
   const isLandingPage = isMarketplaceLandingPath(pathname);
 
   const isDiscoveryPage =
     pathname?.endsWith("/restaurants") ||
     pathname?.endsWith("/discovery") ||
     pathname?.endsWith("/store");
+
+  if (appearance?.footerSections !== null && appearance?.footerSections !== undefined) {
+    return (
+      <footer className="w-full bg-[#141414] text-white">
+        <div className="mx-auto max-w-dispatch-page px-6 py-10 md:px-10">
+          <div className="grid gap-8 sm:grid-cols-2 md:grid-cols-4">
+            <AppLinks />
+            {appearance.footerSections.map((section, index) => (
+              <FooterLinks key={index} section={{
+                title: section.title,
+                links: section.links.map((link) => ({
+                  label: link.label, link: link.url, internal: link.url.startsWith("/"),
+                })),
+              }} />
+            ))}
+          </div>
+          <p className="mt-8 text-xs text-white/60">© {new Date().getFullYear()} {appearance.name}.</p>
+        </div>
+      </footer>
+    );
+  }
 
   const partnerWithEnatega = {
     title: t("Footer.partnerWithEnatega"),
@@ -101,7 +124,7 @@ const AppFooter = () => {
               ))}
             </nav>
             <p className="text-xs text-white/45">
-              © {new Date().getFullYear()} Enatega. {t("Landing.footer.rights")}
+              © {new Date().getFullYear()} {appearance?.name ?? "Enatega"}. {t("Landing.footer.rights")}
             </p>
           </div>
         </div>

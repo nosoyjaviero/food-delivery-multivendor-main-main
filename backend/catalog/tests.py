@@ -1,37 +1,602 @@
 import json
-from datetime import date, timedelta
+import re
+from datetime import date, datetime, timedelta, timezone as datetime_timezone
 from decimal import Decimal
-from io import StringIO
+from io import BytesIO, StringIO
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest.mock import patch
 
 from django.core import signing
+from django.core.exceptions import ValidationError
 from django.core.management import call_command
+from django.core.files.uploadedfile import SimpleUploadedFile
 from django.contrib.auth.hashers import make_password
 from django.utils import timezone
 from django.test import SimpleTestCase, TestCase, override_settings
 from graphene_django.utils.testing import GraphQLTestCase
+from PIL import Image
 
-from accounts.models import DemoAccount
+from accounts.models import CustomerAddress, DemoAccount
 from .models import (
     Banner,
     BusinessProfile,
+    BusinessStorefrontDomain,
     Category,
     Cuisine,
     DeliveryZone,
     ExchangeRate,
     BusinessPushDevice,
     MultiVendorOrder,
+    MultiVendorAppearance,
     Product,
     ProductDeal,
     ProductVariation,
     Restaurant,
     RiderProfile,
     ShopType,
+    SingleVendorOrder,
     StoreConfiguration,
 )
 from .services.rider_dispatch import RiderCandidate, rank_rider_candidates
 from .services.exchange_rate import ExchangeRateUnavailable
+from .services.opening_hours import next_schedule_transition, restaurant_is_open
+
+
+class BusinessStorefrontDomainTests(TestCase):
+    def setUp(self):
+        owner = DemoAccount.objects.create(
+            identifier="storefront-owner@example.test",
+            role=DemoAccount.Role.STORE,
+            mode=DemoAccount.Mode.MULTI,
+            password_hash=make_password("test-password"),
+            name="Owner",
+        )
+        self.business = BusinessProfile.objects.create(
+            owner=owner, name="Test business", mode=BusinessProfile.Mode.MULTI
+        )
+
+    def test_domain_is_normalized_and_disabled_by_default(self):
+        domain = BusinessStorefrontDomain.objects.create(
+            business=self.business, hostname="  STORE.Example.COM. "
+        )
+        self.assertEqual(domain.hostname, "store.example.com")
+        self.assertFalse(domain.is_active)
+
+    def test_domain_must_be_a_unique_hostname(self):
+        BusinessStorefrontDomain.objects.create(
+            business=self.business, hostname="localhost"
+        )
+        for hostname in ("LOCALHOST", "https://example.com", "example.com:3000"):
+            with self.subTest(hostname=hostname), self.assertRaises(ValidationError):
+                BusinessStorefrontDomain.objects.create(
+                    business=self.business, hostname=hostname
+                )
+
+    def test_command_registers_domain_without_activating_storefront(self):
+        output = StringIO()
+        call_command(
+            "configure_storefront_domain",
+            business_id=self.business.pk,
+            hostname="local.example.test",
+            stdout=output,
+        )
+        domain = BusinessStorefrontDomain.objects.get(hostname="local.example.test")
+        self.assertEqual(domain.business, self.business)
+        self.assertFalse(domain.is_active)
+        self.assertIn("activation is not yet available", output.getvalue())
+
+
+@override_settings(DEBUG=True)
+class DemoBannerSeedTests(TestCase):
+    def test_seed_commands_preserve_separate_existing_banners_on_repeat(self):
+        single = Banner.objects.create(
+            title="Welcome to Enatega", storefront=Banner.Storefront.SINGLE,
+            description="Single vendor banner",
+        )
+        multi = Banner.objects.create(
+            title="Welcome to Enatega", storefront=Banner.Storefront.MULTI,
+            description="Multivendor banner",
+        )
+        for _ in range(2):
+            call_command("seed_single_vendor_demo", stdout=StringIO())
+            call_command("seed_multivendor_demo", stdout=StringIO())
+        self.assertEqual(Banner.objects.count(), 2)
+        single.refresh_from_db()
+        multi.refresh_from_db()
+        self.assertEqual(single.description, "Single vendor banner")
+        self.assertEqual(multi.description, "Multivendor banner")
+
+    def test_fresh_demo_has_a_banner_for_each_storefront(self):
+        call_command("seed_single_vendor_demo", stdout=StringIO())
+        call_command("seed_multivendor_demo", stdout=StringIO())
+        self.assertEqual(
+            set(Banner.objects.values_list("storefront", flat=True)),
+            {Banner.Storefront.SINGLE, Banner.Storefront.MULTI},
+        )
+
+
+class VisualEditorTests(TestCase):
+    def setUp(self):
+        admin = DemoAccount.objects.create(
+            identifier="editor-admin@example.test", role=DemoAccount.Role.ADMIN,
+            mode=DemoAccount.Mode.MULTI, password_hash=make_password("test"), name="Admin",
+        )
+        customer = DemoAccount.objects.create(
+            identifier="editor-customer@example.test", role=DemoAccount.Role.CUSTOMER,
+            mode=DemoAccount.Mode.MULTI, password_hash=make_password("test"), name="Customer",
+        )
+        self.admin = {"HTTP_AUTHORIZATION": f"Bearer {signing.dumps(str(admin.pk), salt='enatega.local.access')}"}
+        self.customer = {"HTTP_AUTHORIZATION": f"Bearer {signing.dumps(str(customer.pk), salt='enatega.local.access')}"}
+        self.restaurant = Restaurant.objects.create(name="Farmacia", slug="farmacia", shop_type="grocery")
+
+    def request_json(self, method, path, data, headers=None):
+        return getattr(self.client, method)(
+            path, data=json.dumps(data), content_type="application/json", **(headers or self.admin)
+        )
+
+    def test_only_admin_can_read_write_and_upload(self):
+        self.assertEqual(self.client.get("/api/visual-editor").status_code, 401)
+        self.assertEqual(self.client.get("/api/visual-editor", **self.customer).status_code, 403)
+        self.assertEqual(
+            self.request_json("post", "/api/visual-editor", {"kind": "types"}, self.customer).status_code, 403
+        )
+        self.assertEqual(self.client.post("/api/visual-editor/upload", **self.customer).status_code, 403)
+
+    def test_types_and_categories_are_assigned_to_businesses_and_visible_in_discovery(self):
+        type_data = {"kind": "types", "name": "Farmacias", "image": "", "isActive": True}
+        type_id = self.request_json("post", "/api/visual-editor", type_data).json()["id"]
+        second_type = self.request_json(
+            "post", "/api/visual-editor", {**type_data, "name": "Bienestar"}
+        ).json()["id"]
+        category_data = {"kind": "categories", "name": "Salud", "image": "", "description": "",
+                         "isActive": True, "baseType": "grocery"}
+        category_id = self.request_json("post", "/api/visual-editor", category_data).json()["id"]
+        response = self.request_json("put", f"/api/visual-editor/businesses/{self.restaurant.pk}",
+                                     {"typeIds": [type_id, second_type], "categoryIds": [category_id]})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(self.restaurant.discovery_shop_types.count(), 2)
+        response = self.request_json(
+            "put", f"/api/visual-editor/businesses/{self.restaurant.pk}",
+            {"typeIds": [type_id], "categoryIds": [999999]},
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(self.restaurant.discovery_shop_types.count(), 2)
+        response = self.client.post("/graphql", data=json.dumps({"query": """
+          { fetchAllShopTypes { data { slug } }
+            nearByRestaurantsPreview(shopType: "farmacias") { restaurants { name } }
+            nearByRestaurantsCuisines(shopType: "farmacias") { name }
+          }
+        """}), content_type="application/json")
+        result = response.json()
+        self.assertNotIn("errors", result)
+        self.assertEqual(result["data"]["nearByRestaurantsPreview"]["restaurants"][0]["name"], "Farmacia")
+        self.assertEqual(result["data"]["nearByRestaurantsCuisines"][0]["name"], "Salud")
+        category_data["isActive"] = False
+        self.request_json("put", f"/api/visual-editor/categories/{category_id}", category_data)
+        response = self.client.post("/graphql", data=json.dumps({"query":
+            '{ nearByRestaurantsCuisines(shopType: "farmacias") { name } }'
+        }), content_type="application/json")
+        self.assertEqual(response.json()["data"]["nearByRestaurantsCuisines"], [])
+
+    def test_banner_changes_do_not_affect_single_vendor(self):
+        Banner.objects.create(title="Single", storefront=Banner.Storefront.SINGLE)
+        data = {"kind": "banners", "title": "Multi", "description": "", "image": "",
+                "isActive": True, "action": "", "screen": "", "shopType": "", "slug": ""}
+        self.assertEqual(self.request_json("post", "/api/visual-editor", data).status_code, 201)
+        response = self.client.post("/graphql", data=json.dumps({"query": """
+          { banners { title } singleVendorDiscovery { banners { title } } }
+        """}), content_type="application/json")
+        self.assertEqual(response.json()["data"]["banners"], [{"title": "Multi"}])
+        self.assertEqual(response.json()["data"]["singleVendorDiscovery"]["banners"], [{"title": "Single"}])
+
+    def test_single_vendor_business_cannot_be_modified(self):
+        owner = DemoAccount.objects.create(
+            identifier="single-editor-test@example.test", role=DemoAccount.Role.STORE,
+            mode=DemoAccount.Mode.SINGLE, password_hash=make_password("test"), name="Owner",
+        )
+        single = Restaurant.objects.create(name="Single", slug="single-editor", shop_type="restaurant")
+        BusinessProfile.objects.create(
+            owner=owner, name="Single", mode=BusinessProfile.Mode.SINGLE, restaurant=single,
+        )
+        businesses = self.client.get("/api/visual-editor", **self.admin).json()["businesses"]
+        self.assertNotIn(single.pk, [business["id"] for business in businesses])
+        response = self.request_json(
+            "put", f"/api/visual-editor/businesses/{single.pk}",
+            {"typeIds": [], "categoryIds": []},
+        )
+        self.assertEqual(response.status_code, 404)
+
+    def test_upload_validates_and_stores_image_locally(self):
+        image = BytesIO()
+        Image.new("RGB", (4, 4), "red").save(image, format="PNG")
+        with TemporaryDirectory() as directory, override_settings(MEDIA_ROOT=directory):
+            upload = SimpleUploadedFile("image.png", image.getvalue(), content_type="image/png")
+            response = self.client.post(
+                "/api/visual-editor/upload", {"image": upload},
+                HTTP_HOST="localhost", **self.admin,
+            )
+            self.assertEqual(response.status_code, 201)
+            self.assertIn("/media/visual-editor/", response.json()["url"])
+            result = self.client.post("/graphql", data=json.dumps({
+                "query": """mutation($input: BannerInput!) {
+                    createBanner(bannerInput: $input) { _id file }
+                }""",
+                "variables": {"input": {"title": "Uploaded", "file": response.json()["url"]}},
+            }), content_type="application/json", **self.admin).json()
+            self.assertNotIn("errors", result)
+            self.assertEqual(
+                Banner.objects.get(pk=result["data"]["createBanner"]["_id"]).file,
+                response.json()["url"],
+            )
+            bad = SimpleUploadedFile("bad.png", b"not an image", content_type="image/png")
+            self.assertEqual(self.client.post("/api/visual-editor/upload", {"image": bad}, **self.admin).status_code, 400)
+
+    def test_brand_and_footer_are_public_but_only_admin_can_modify(self):
+        self.assertIsNone(self.client.get("/api/multivendor/appearance").json()["appearance"])
+        data = {
+            "name": "Mi plataforma", "logo": "http://localhost:8000/media/visual-editor/logo.png",
+            "footerSections": [{"title": "Empresa", "links": [{"label": "Contacto", "url": "/contact"}]}],
+        }
+        self.assertEqual(self.request_json("put", "/api/visual-editor/appearance", data, self.customer).status_code, 403)
+        self.assertEqual(self.request_json("put", "/api/visual-editor/appearance", data).status_code, 200)
+        self.assertEqual(self.client.get("/api/multivendor/appearance").json()["appearance"], data)
+        for unsafe in ("javascript:alert(1)", "//other.example", "/\\other.example", "/\n/other.example"):
+            with self.subTest(unsafe=unsafe):
+                bad = {**data, "footerSections": [{"title": "Empresa", "links": [{"label": "Link", "url": unsafe}]}]}
+                self.assertEqual(self.request_json("put", "/api/visual-editor/appearance", bad).status_code, 400)
+        self.assertEqual(MultiVendorAppearance.objects.get(pk=1).footer_sections, data["footerSections"])
+
+
+class AdminScreensTests(GraphQLTestCase):
+    GRAPHQL_URL = "/graphql"
+
+    def setUp(self):
+        admin = DemoAccount.objects.create(
+            identifier="screens-admin@example.test", role=DemoAccount.Role.ADMIN,
+            mode=DemoAccount.Mode.MULTI, password_hash=make_password("test"), name="Admin",
+        )
+        self.customer = DemoAccount.objects.create(
+            identifier="screens-customer@example.test", role=DemoAccount.Role.CUSTOMER,
+            mode=DemoAccount.Mode.MULTI, password_hash=make_password("test"), name="Customer",
+        )
+        owner = DemoAccount.objects.create(
+            identifier="screens-owner@example.test", role=DemoAccount.Role.STORE,
+            mode=DemoAccount.Mode.MULTI, password_hash=make_password("test"), name="Owner",
+        )
+        self.headers = {"Authorization": f"Bearer {signing.dumps(str(admin.pk), salt='enatega.local.access')}"}
+        self.customer_headers = {"Authorization": f"Bearer {signing.dumps(str(self.customer.pk), salt='enatega.local.access')}"}
+        self.zone = DeliveryZone.objects.create(title="Central", location={"coordinates": [[[1, 2]]]})
+        restaurant = Restaurant.objects.create(name="Cafe", slug="screens-cafe")
+        self.business = BusinessProfile.objects.create(
+            owner=owner, name="Cafe", mode=BusinessProfile.Mode.MULTI,
+            restaurant=restaurant, delivery_zone=self.zone,
+        )
+
+    def test_paginated_zones_are_filtered_and_admin_only(self):
+        DeliveryZone.objects.create(title="North", is_active=False)
+        query = """query($search: String, $active: Boolean) {
+          zonesPaginated(page: 1, limit: 1, search: $search, isActive: $active) {
+            data { _id title location { coordinates } } totalCount currentPage totalPages
+          }
+        }"""
+        response = self.query(query, variables={"search": "cent", "active": True}, headers=self.headers)
+        self.assertResponseNoErrors(response)
+        result = response.json()["data"]["zonesPaginated"]
+        self.assertEqual(result["totalCount"], 1)
+        self.assertEqual(result["data"][0]["location"]["coordinates"], [[[1, 2]]])
+        response = self.query(query, headers=self.customer_headers)
+        self.assertEqual(response.json()["errors"][0]["extensions"]["code"], "FORBIDDEN")
+
+    def test_create_and_edit_zones_require_admin_and_validate_geometry(self):
+        create = """mutation($zone: ZoneInput!) {
+          createZone(zone: $zone) { _id title location { coordinates } }
+        }"""
+        edit = """mutation($zone: ZoneInput!) {
+          editZone(zone: $zone) { _id title description location { coordinates } isActive }
+        }"""
+        coordinates = [[[-84.1, 9.9], [-84.0, 9.9], [-84.0, 10.0], [-84.1, 9.9]]]
+        data = {"title": "Nueva zona", "description": "Centro", "coordinates": coordinates}
+        denied = self.query(create, variables={"zone": data}, headers=self.customer_headers)
+        self.assertEqual(denied.json()["errors"][0]["extensions"]["code"], "FORBIDDEN")
+        for invalid in ([[[200, 1], [200, 1]]], [[[0, 0], [1, 1]]], [[[True, 1], [True, 1]]]):
+            response = self.query(create, variables={"zone": {**data, "coordinates": invalid}}, headers=self.headers)
+            self.assertEqual(response.json()["errors"][0]["extensions"]["code"], "BAD_USER_INPUT")
+        response = self.query(create, variables={"zone": data}, headers=self.headers)
+        self.assertResponseNoErrors(response)
+        zone_id = response.json()["data"]["createZone"]["_id"]
+        response = self.query(edit, variables={"zone": {**data, "_id": zone_id, "title": "Editada"}}, headers=self.headers)
+        self.assertResponseNoErrors(response)
+        self.assertEqual(response.json()["data"]["editZone"]["location"]["coordinates"], coordinates)
+        self.assertEqual(DeliveryZone.objects.get(pk=zone_id).title, "Editada")
+        point = [[[-84.1, 9.9], [-84.1, 9.9]]]
+        response = self.query(edit, variables={"zone": {**data, "_id": zone_id, "coordinates": point}}, headers=self.headers)
+        self.assertResponseNoErrors(response)
+        self.assertEqual(DeliveryZone.objects.get(pk=zone_id).location["coordinates"], point)
+        response = self.query(edit, variables={"zone": {**data, "_id": "missing"}}, headers=self.headers)
+        self.assertEqual(response.json()["errors"][0]["extensions"]["code"], "BAD_USER_INPUT")
+
+    def test_dispatch_returns_only_multi_orders_and_honors_filters(self):
+        for order_id, status in (("ACTIVE-1", "PENDING"), ("FINISHED-1", "DELIVERED")):
+            MultiVendorOrder.objects.create(
+                customer=self.customer, business=self.business, order_id=order_id,
+                status=status, order_amount="100", delivery_charges="0", order_date=timezone.now(),
+            )
+        SingleVendorOrder.objects.create(
+            customer=self.customer, order_id="SINGLE-1", status="PENDING",
+            order_amount="100", delivery_charges="0", order_date=timezone.now(),
+        )
+        query = """query($actions: [String], $search: String) {
+          getActiveOrders(page: 1, rowsPerPage: 10, actions: $actions, search: $search) {
+            totalCount orders { orderId zone { _id } user { name } restaurant { name } }
+          }
+        }"""
+        response = self.query(query, headers=self.headers)
+        self.assertResponseNoErrors(response)
+        result = response.json()["data"]["getActiveOrders"]
+        self.assertEqual(result["totalCount"], 1)
+        self.assertEqual(result["orders"][0]["orderId"], "ACTIVE-1")
+        self.assertEqual(result["orders"][0]["zone"]["_id"], str(self.zone.pk))
+        response = self.query(query, variables={"actions": ["DELIVERED"], "search": "finished"}, headers=self.headers)
+        self.assertResponseNoErrors(response)
+        self.assertEqual(response.json()["data"]["getActiveOrders"]["totalCount"], 1)
+        response = self.query(query, headers=self.customer_headers)
+        self.assertEqual(response.json()["errors"][0]["extensions"]["code"], "FORBIDDEN")
+
+    def test_dispatch_operation_used_by_admin_executes(self):
+        source = (Path(__file__).resolve().parents[2] / "enatega-multivendor-admin"
+                  / "lib" / "api" / "graphql" / "queries" / "orders" / "index.ts")
+        query = re.search(
+            r"export const GET_ACTIVE_ORDERS = gql`(.*?)`",
+            source.read_text(encoding="utf-8"), re.DOTALL,
+        ).group(1)
+        MultiVendorOrder.objects.create(
+            customer=self.customer, business=self.business, order_id="FULL-1",
+            order_amount="100", delivery_charges="0", order_date=timezone.now(),
+        )
+        response = self.query(query, headers=self.headers)
+        self.assertResponseNoErrors(response)
+        self.assertEqual(response.json()["data"]["getActiveOrders"]["orders"][0]["orderId"], "FULL-1")
+
+    def test_admin_banner_create_and_edit_preserve_other_storefront(self):
+        single = Banner.objects.create(title="Single", storefront=Banner.Storefront.SINGLE)
+        mutation = """mutation($input: BannerInput!) {
+          createBanner(bannerInput: $input) { _id title file }
+        }"""
+        data = {"title": "Multi", "file": "http://localhost:8000/media/visual-editor/image.png"}
+        response = self.query(mutation, variables={"input": data}, headers=self.customer_headers)
+        self.assertEqual(response.json()["errors"][0]["extensions"]["code"], "FORBIDDEN")
+        response = self.query(mutation, variables={"input": data}, headers=self.headers)
+        self.assertResponseNoErrors(response)
+        banner_id = response.json()["data"]["createBanner"]["_id"]
+        edit = """mutation($input: BannerInput!) {
+          editBanner(bannerInput: $input) { _id title file }
+        }"""
+        response = self.query(edit, variables={"input": {**data, "_id": str(single.pk)}}, headers=self.headers)
+        self.assertIn("errors", response.json())
+        response = self.query(edit, variables={"input": {**data, "_id": banner_id, "title": "Updated"}}, headers=self.headers)
+        self.assertResponseNoErrors(response)
+        self.assertEqual(Banner.objects.get(pk=banner_id).title, "Updated")
+        single.refresh_from_db()
+        self.assertEqual(single.title, "Single")
+
+    def test_banner_business_destination_uses_selected_business_metadata(self):
+        mutation = """mutation($input: BannerInput!) {
+          createBanner(bannerInput: $input) { _id title }
+        }"""
+        response = self.query(mutation, variables={"input": {
+            "title": "Destination", "action": "Navigate Specific Restaurant",
+            "screen": str(self.business.restaurant_id),
+        }}, headers=self.headers)
+        self.assertResponseNoErrors(response)
+        banner = Banner.objects.get(pk=response.json()["data"]["createBanner"]["_id"])
+        self.assertEqual(banner.slug, self.business.restaurant.slug)
+        self.assertEqual(banner.shop_type, self.business.restaurant.shop_type)
+
+    def test_user_details_and_order_history_use_real_multi_data(self):
+        address = CustomerAddress.objects.create(
+            user=self.customer, label="Casa", delivery_address="Main Street",
+            latitude="9.9", longitude="-84.1", selected=True,
+        )
+        MultiVendorOrder.objects.create(
+            customer=self.customer, business=self.business, order_id="USER-MULTI",
+            order_amount="100", delivery_charges="0", order_date=timezone.now(),
+        )
+        SingleVendorOrder.objects.create(
+            customer=self.customer, order_id="USER-SINGLE",
+            order_amount="100", delivery_charges="0", order_date=timezone.now(),
+        )
+        root = Path(__file__).resolve().parents[2] / "enatega-multivendor-admin" / "lib" / "api" / "graphql" / "queries"
+        def operation(path, name):
+            return re.search(
+                rf"export const {name} = gql`(.*?)`",
+                (root / path).read_text(encoding="utf-8"), re.DOTALL,
+            ).group(1)
+        user_query = operation("user/index.ts", "GET_USER_BY_ID")
+        orders_query = operation("order.ts", "GET_ORDERS_BY_USER")
+        variables = {"userId": str(self.customer.pk)}
+        response = self.query(user_query, variables=variables, headers=self.headers)
+        self.assertResponseNoErrors(response)
+        user = response.json()["data"]["user"]
+        self.assertEqual(user["addresses"][0]["_id"], str(address.pk))
+        self.assertTrue(user["addresses"][0]["selected"])
+        self.assertTrue(user["createdAt"])
+        response = self.query(orders_query, variables=variables, headers=self.headers)
+        self.assertResponseNoErrors(response)
+        orders = response.json()["data"]["ordersByUser"]
+        self.assertEqual(orders["totalCount"], 1)
+        self.assertEqual(orders["orders"][0]["orderId"], "USER-MULTI")
+        self.assertEqual(orders["orders"][0]["user"]["name"], self.customer.name)
+        response = self.query(orders_query, variables=variables, headers=self.customer_headers)
+        self.assertEqual(response.json()["errors"][0]["extensions"]["code"], "FORBIDDEN")
+
+    def test_rider_pagination_excludes_single_business_and_filters(self):
+        rider_account = DemoAccount.objects.create(
+            identifier="rider-screen@example.test", role=DemoAccount.Role.RIDER,
+            mode=DemoAccount.Mode.MULTI, password_hash=make_password("test"), name="Rider",
+        )
+        rider = RiderProfile.objects.create(
+            account=rider_account, business=self.business, zone=self.zone,
+            vehicle_type="bicycle", is_available=True,
+        )
+        MultiVendorOrder.objects.create(
+            customer=self.customer, business=self.business, assigned_rider=rider,
+            order_id="RIDER-ORDER", order_amount="100", delivery_charges="0",
+            order_date=timezone.now(),
+        )
+        owner = DemoAccount.objects.create(
+            identifier="single-owner-screen@example.test", role=DemoAccount.Role.STORE,
+            mode=DemoAccount.Mode.SINGLE, password_hash=make_password("test"), name="Single Owner",
+        )
+        single = BusinessProfile.objects.create(owner=owner, name="Single", mode=BusinessProfile.Mode.SINGLE)
+        single_account = DemoAccount.objects.create(
+            identifier="single-rider-screen@example.test", role=DemoAccount.Role.RIDER,
+            mode=DemoAccount.Mode.SINGLE, password_hash=make_password("test"), name="Single Rider",
+        )
+        RiderProfile.objects.create(account=single_account, business=single, vehicle_type="car")
+        query = """query($available: Boolean, $search: String) {
+          ridersPaginated(page: 1, limit: 1, available: $available, search: $search) {
+            totalCount data { _id name assigned zone { _id } }
+          }
+        }"""
+        response = self.query(query, variables={"available": True, "search": "rider"}, headers=self.headers)
+        self.assertResponseNoErrors(response)
+        result = response.json()["data"]["ridersPaginated"]
+        self.assertEqual(result["totalCount"], 1)
+        self.assertEqual(result["data"][0]["_id"], str(rider_account.pk))
+        self.assertTrue(result["data"][0]["assigned"])
+        response = self.query(query, headers=self.customer_headers)
+        self.assertEqual(response.json()["errors"][0]["extensions"]["code"], "FORBIDDEN")
+
+    def test_staff_reports_unsupported_instead_of_faking_empty_data(self):
+        response = self.query("{ staffsPaginated { data { _id } } }", headers=self.headers)
+        self.assertEqual(response.json()["errors"][0]["extensions"]["code"], "NOT_IMPLEMENTED")
+
+
+class RiderRatesConfigurationTests(GraphQLTestCase):
+    GRAPHQL_URL = "/graphql"
+    mutation = """
+      mutation($bicycle: Decimal!, $motorbike: Decimal!, $car: Decimal!) {
+        saveRiderRates(bicycle: $bicycle, motorbike: $motorbike, car: $car) {
+          bicycle motorbike car
+        }
+      }
+    """
+
+    def setUp(self):
+        admin = DemoAccount.objects.create(
+            identifier="rates-admin@example.test",
+            role=DemoAccount.Role.ADMIN,
+            mode=DemoAccount.Mode.MULTI,
+            password_hash=make_password("test-password"),
+            name="Admin",
+        )
+        customer = DemoAccount.objects.create(
+            identifier="rates-customer@example.test",
+            role=DemoAccount.Role.CUSTOMER,
+            mode=DemoAccount.Mode.MULTI,
+            password_hash=make_password("test-password"),
+            name="Customer",
+        )
+        self.admin_headers = {
+            "Authorization": f"Bearer {signing.dumps(str(admin.pk), salt='enatega.local.access')}"
+        }
+        self.customer_headers = {
+            "Authorization": f"Bearer {signing.dumps(str(customer.pk), salt='enatega.local.access')}"
+        }
+
+    def test_rates_are_admin_only_and_persist_without_changing_delivery_fee(self):
+        query = "{ riderRates { bicycle motorbike car } }"
+        for headers, code in (({}, "UNAUTHENTICATED"), (self.customer_headers, "FORBIDDEN")):
+            response = self.query(query, headers=headers)
+            self.assertEqual(response.json()["errors"][0]["extensions"]["code"], code)
+            response = self.query(
+                self.mutation,
+                variables={"bicycle": "500", "motorbike": "900", "car": "900"},
+                headers=headers,
+            )
+            self.assertEqual(response.json()["errors"][0]["extensions"]["code"], code)
+
+        response = self.query(query, headers=self.admin_headers)
+        self.assertResponseNoErrors(response)
+        self.assertEqual(response.json()["data"]["riderRates"], {
+            "bicycle": "700", "motorbike": "1000", "car": "1000",
+        })
+        StoreConfiguration.objects.create(delivery_rate="125.00")
+        response = self.query(
+            self.mutation,
+            variables={"bicycle": "750.10", "motorbike": "1100", "car": "1200"},
+            headers=self.admin_headers,
+        )
+        self.assertResponseNoErrors(response)
+        configuration = StoreConfiguration.objects.get(pk=1)
+        self.assertEqual(configuration.bicycle_rider_rate, Decimal("750.10"))
+        self.assertEqual(configuration.motorbike_rider_rate, Decimal("1100"))
+        self.assertEqual(configuration.car_rider_rate, Decimal("1200"))
+        self.assertEqual(configuration.delivery_rate, Decimal("125.00"))
+        response = self.query(query, headers=self.admin_headers)
+        self.assertResponseNoErrors(response)
+        self.assertEqual(response.json()["data"]["riderRates"]["bicycle"], "750.10")
+
+    def test_invalid_rate_does_not_change_any_amount(self):
+        StoreConfiguration.objects.create()
+        for value in ("-1", "1.001", "100000000", "NaN"):
+            with self.subTest(value=value):
+                response = self.query(
+                    self.mutation,
+                    variables={"bicycle": value, "motorbike": "1500", "car": "1500"},
+                    headers=self.admin_headers,
+                )
+                self.assertIn("errors", response.json())
+                configuration = StoreConfiguration.objects.get(pk=1)
+                self.assertEqual(configuration.bicycle_rider_rate, Decimal("700"))
+                self.assertEqual(configuration.motorbike_rider_rate, Decimal("1000"))
+                self.assertEqual(configuration.car_rider_rate, Decimal("1000"))
+
+
+class RestaurantOpeningHoursTests(SimpleTestCase):
+    def test_costa_rica_time_overnight_and_availability(self):
+        restaurant = SimpleNamespace(
+            is_active=True,
+            is_available=True,
+            opening_override=None,
+            opening_override_until=None,
+            opening_times=[{
+                "day": "Thursday",
+                "times": [{"startTime": ["22", "00"], "endTime": ["02", "00"]}],
+            }],
+        )
+        self.assertTrue(restaurant_is_open(
+            restaurant, datetime(2026, 12, 18, 7, 30, tzinfo=datetime_timezone.utc),
+        ))
+        self.assertFalse(restaurant_is_open(
+            restaurant, datetime(2026, 12, 18, 8, 0, tzinfo=datetime_timezone.utc),
+        ))
+        restaurant.is_available = False
+        self.assertFalse(restaurant_is_open(
+            restaurant, datetime(2026, 12, 18, 7, 30, tzinfo=datetime_timezone.utc),
+        ))
+
+    def test_next_transition_handles_overnight_and_overlaps(self):
+        hours = [
+            {"day": "THU", "times": [{"startTime": ["22", "00"], "endTime": ["02", "00"]}]},
+            {"day": "FRI", "times": [{"startTime": ["01", "00"], "endTime": ["03", "00"]}]},
+        ]
+        now = datetime(2026, 12, 18, 7, 30, tzinfo=datetime_timezone.utc)
+        self.assertEqual(next_schedule_transition(hours, now), datetime(2026, 12, 18, 9, 0, tzinfo=datetime_timezone.utc))
+        self.assertIsNone(next_schedule_transition([], now))
+
+    def test_override_expires_and_never_opens_inactive_restaurant(self):
+        now = datetime(2026, 12, 18, 15, 0, tzinfo=datetime_timezone.utc)
+        restaurant = SimpleNamespace(
+            is_active=True, is_available=True, opening_times=[],
+            opening_override=True, opening_override_until=now + timedelta(minutes=1),
+        )
+        self.assertTrue(restaurant_is_open(restaurant, now))
+        self.assertFalse(restaurant_is_open(restaurant, now + timedelta(minutes=1)))
+        restaurant.is_active = False
+        self.assertFalse(restaurant_is_open(restaurant, now))
 
 
 class ExchangeRateApiTests(TestCase):
@@ -262,6 +827,38 @@ class MapApiTests(SimpleTestCase):
         )
         self.assertEqual(response.json()["data"]["city"], "San José")
         self.assertIn("accept-language=es", fetch.call_args.args[0])
+        self.assertIn("zoom=18", fetch.call_args.args[0])
+
+    @override_settings(MAPS_MODE="public")
+    @patch(
+        "catalog.services.map_provider._fetch_json",
+        return_value={
+            "display_name": "Filómetro 1, Tercera Fila, Golfito, Puntarenas, Costa Rica",
+            "address": {
+                "road": "Filómetro 1",
+                "neighbourhood": "Tercera Fila",
+                "village": "Golfito",
+                "county": "Golfito",
+                "state": "Puntarenas",
+                "country": "Costa Rica",
+            },
+        },
+    )
+    def test_reverse_geocode_includes_rural_road_and_locality_names(self, _fetch):
+        response = self.client.get(
+            "/api/maps/reverse-geocode",
+            {
+                "latitude": "8.6390",
+                "longitude": "-83.1660",
+                "language": "es",
+            },
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            response.json()["data"]["formattedAddress"],
+            "Filómetro 1, Tercera Fila, Golfito, Puntarenas, Costa Rica",
+        )
 
     @override_settings(MAPS_MODE="mock")
     def test_mock_route_supports_each_vehicle_and_returns_geojson_order(self):
@@ -491,7 +1088,11 @@ class SingleVendorDiscoveryTests(GraphQLTestCase):
             discount_type=ProductDeal.DiscountType.PERCENTAGE,
             discount_value="10.00",
         )
-        Banner.objects.create(title="Welcome", file="https://example.com/banner.png")
+        Banner.objects.create(
+            title="Welcome",
+            file="https://example.com/banner.png",
+            storefront=Banner.Storefront.SINGLE,
+        )
         StoreConfiguration.objects.create(
             currency="CRC",
             currency_symbol="₡",
@@ -553,6 +1154,25 @@ class SingleVendorDiscoveryTests(GraphQLTestCase):
             discovery["deals"]["weekly"]["items"][0]["title"], "Classic Burger"
         )
         self.assertEqual(discovery["banners"][0]["title"], "Welcome")
+
+    def test_scheduled_deal_is_hidden_from_discovery_until_it_starts(self):
+        ProductDeal.objects.filter(variation=self.variation).update(
+            starts_at=timezone.now() + timedelta(days=1)
+        )
+        response = self.query(
+            """
+            query {
+              singleVendorDiscovery {
+                deals { weekly { totalCount } }
+                categories { items { variations { deal { id } } } }
+              }
+            }
+            """
+        )
+        self.assertResponseNoErrors(response)
+        discovery = response.json()["data"]["singleVendorDiscovery"]
+        self.assertEqual(discovery["deals"]["weekly"]["totalCount"], 0)
+        self.assertIsNone(discovery["categories"][0]["items"][0]["variations"][0]["deal"])
 
     def test_discovery_excludes_restaurant_categories(self):
         response = self.query(
@@ -1307,6 +1927,13 @@ class BusinessPortalApiTests(TestCase):
             slug="portal-kitchen",
             location={"coordinates": [-84.0, 9.0]},
             tax="5.00",
+            opening_times=[
+                {"day": day, "times": [
+                    {"startTime": ["00", "00"], "endTime": ["12", "00"]},
+                    {"startTime": ["12", "00"], "endTime": ["00", "00"]},
+                ]}
+                for day in ("MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN")
+            ],
         )
         StoreConfiguration.objects.create(delivery_rate="2.00")
         self.business = BusinessProfile.objects.create(
@@ -1357,6 +1984,542 @@ class BusinessPortalApiTests(TestCase):
                 content_type="application/json",
             )
         return request(path, **kwargs)
+
+    def test_single_vendor_preparation_and_dispatch_guard(self):
+        order = SingleVendorOrder.objects.create(
+            customer=self.customer, business=self.business, order_id="SV-PREP-TEST",
+            order_amount="5.00", delivery_charges="0.00", order_date=timezone.now(),
+        )
+        url = f"/api/portal/orders/{order.order_id}"
+        dispatch = self._api(f"{url}/assign-best-rider", "post", {}, self.owner_token)
+        self.assertEqual(dispatch.status_code, 409)
+        self.assertIn("listo", dispatch.json()["error"]["message"])
+        preparing = self._api(url, "patch", {"status": "PREPARING"}, self.owner_token)
+        self.assertEqual(preparing.status_code, 200, preparing.content)
+        order.refresh_from_db()
+        self.assertEqual(order.status, "PREPARING")
+        dispatch = self._api(f"{url}/assign-best-rider", "post", {}, self.owner_token)
+        self.assertEqual(dispatch.status_code, 409)
+        ready = self._api(url, "patch", {"status": "READY_FOR_PICKUP"}, self.owner_token)
+        self.assertEqual(ready.status_code, 200, ready.content)
+        order.refresh_from_db()
+        self.assertEqual(order.status, "READY_FOR_PICKUP")
+        dispatch = self._api(f"{url}/assign-best-rider", "post", {}, self.owner_token)
+        self.assertEqual(dispatch.json()["error"]["code"], "NO_RIDER_AVAILABLE")
+
+    def test_single_vendor_search_includes_approved_taxi_but_not_unapproved(self):
+        from taxi.models import TaxiDriver
+
+        def make_taxi(identifier, approved, latitude):
+            account = DemoAccount.objects.create(
+                identifier=identifier, role=DemoAccount.Role.RIDER, mode=DemoAccount.Mode.MULTI,
+                password_hash=make_password("test-password"), name="Taxi rider",
+            )
+            profile = RiderProfile.objects.create(
+                account=account, vehicle_type="car", platform_delivery_approved=approved,
+                is_available=True, latitude=latitude, longitude="-84.0",
+            )
+            TaxiDriver.objects.create(rider=profile)
+            return account, profile
+
+        unapproved, _ = make_taxi("unapproved@example.test", False, "9.00001")
+        approved, profile = make_taxi("approved@example.test", True, "9.001")
+        order = SingleVendorOrder.objects.create(
+            customer=self.customer, business=self.business, order_id="SV-TAXI-DELIVERY",
+            status="READY_FOR_PICKUP", order_amount="5.00", delivery_charges="0.00",
+            order_date=timezone.now(),
+        )
+        response = self._api(
+            f"/api/portal/orders/{order.order_id}/assign-best-rider", "post", {}, self.owner_token,
+        )
+        self.assertEqual(response.status_code, 200, response.content)
+        order.refresh_from_db()
+        self.assertEqual(order.assigned_rider_id, profile.pk)
+        token = signing.dumps(str(approved.pk), salt="enatega.local.access")
+        result = self._api("/graphql", "post", {"query": "{ riderOrders { orderId } }"}, token).json()
+        self.assertEqual(result["data"]["riderOrders"][0]["orderId"], order.order_id)
+        token = signing.dumps(str(unapproved.pk), salt="enatega.local.access")
+        result = self._api("/graphql", "post", {"query": "{ riderOrders { orderId } }"}, token).json()
+        self.assertEqual(result["data"]["riderOrders"], [])
+
+    def test_pickup_location_is_validated_scoped_and_exposed_to_assigned_rider(self):
+        pickup = {"address": "Frente al parque", "latitude": 9.9325, "longitude": -84.0796}
+        response = self._api("/api/portal/settings", "put", {"pickupLocation": pickup}, self.owner_token)
+        self.assertEqual(response.status_code, 200, response.content)
+        self.assertEqual(response.json()["settings"]["pickupLocation"], pickup)
+        reloaded = self._api("/api/portal/settings", token=self.owner_token)
+        self.assertEqual(reloaded.json()["settings"]["pickupLocation"], pickup)
+        self.restaurant.refresh_from_db()
+        self.assertEqual(self.restaurant.location["coordinates"], [-84.0796, 9.9325])
+        for invalid in (
+            {**pickup, "latitude": 91},
+            {**pickup, "longitude": True},
+            {**pickup, "address": ""},
+            {**pickup, "latitude": 0, "longitude": 0},
+        ):
+            response = self._api("/api/portal/settings", "put", {
+                "businessName": "No guardar", "pickupLocation": invalid,
+            }, self.owner_token)
+            self.assertEqual(response.status_code, 400, response.content)
+            self.business.refresh_from_db()
+            self.assertEqual(self.business.name, "Portal Kitchen")
+        denied = self._api("/api/portal/settings", "put", {"pickupLocation": pickup}, self.customer_token)
+        self.assertEqual(denied.status_code, 403)
+
+        rider_account = DemoAccount.objects.create(
+            identifier="pickup-rider@example.test", role=DemoAccount.Role.RIDER,
+            mode=DemoAccount.Mode.MULTI, password_hash=make_password("test"),
+        )
+        rider = RiderProfile.objects.create(
+            account=rider_account, business=self.business, zone=self.zone,
+            vehicle_type=RiderProfile.VehicleType.BICYCLE,
+        )
+        order = MultiVendorOrder.objects.create(
+            customer=self.customer, business=self.business, assigned_rider=rider,
+            order_id="MV-PICKUP", status="READY_FOR_PICKUP",
+            order_amount="5.00", delivery_charges="0", order_date=timezone.now(),
+        )
+        token = signing.dumps(str(rider_account.pk), salt="enatega.local.access")
+        query = """query($id: String!) {
+          rider(id: $id) { _id zone { _id } }
+          riderOrders { orderId orderStatus user { name } restaurant { address location { coordinates } } }
+        }"""
+        response = self._api("/graphql", "post", {"query": query, "variables": {"id": str(rider_account.pk)}}, token)
+        self.assertNotIn("errors", response.json())
+        result = response.json()["data"]["riderOrders"]
+        self.assertEqual(result[0]["orderId"], order.order_id)
+        self.assertEqual(result[0]["orderStatus"], "ASSIGNED")
+        self.assertEqual(result[0]["restaurant"]["address"], pickup["address"])
+        self.assertEqual(result[0]["restaurant"]["location"]["coordinates"], [-84.0796, 9.9325])
+        denied = self._api("/graphql", "post", {"query": query, "variables": {"id": str(rider_account.pk)}}, self.customer_token)
+        self.assertEqual(denied.json()["errors"][0]["extensions"]["code"], "UNAUTHENTICATED")
+        other_account = DemoAccount.objects.create(
+            identifier="other-pickup-rider@example.test", role=DemoAccount.Role.RIDER,
+            mode=DemoAccount.Mode.MULTI, password_hash=make_password("test"),
+        )
+        RiderProfile.objects.create(
+            account=other_account, business=self.business, zone=self.zone,
+            vehicle_type=RiderProfile.VehicleType.BICYCLE,
+        )
+        other_token = signing.dumps(str(other_account.pk), salt="enatega.local.access")
+        response = self._api("/graphql", "post", {"query": "{ riderOrders { orderId } }"}, other_token)
+        self.assertEqual(response.json()["data"]["riderOrders"], [])
+        denied = self._api("/graphql", "post", {"query": query, "variables": {"id": str(rider_account.pk)}}, other_token)
+        self.assertEqual(denied.json()["errors"][0]["extensions"]["code"], "FORBIDDEN")
+
+    def test_single_business_pickup_location_does_not_change_other_business(self):
+        owner = DemoAccount.objects.create(
+            identifier="single-pickup-owner@example.test", role=DemoAccount.Role.STORE,
+            mode=DemoAccount.Mode.SINGLE, password_hash=make_password("test"),
+        )
+        business = BusinessProfile.objects.create(owner=owner, name="Tienda propia", mode=BusinessProfile.Mode.SINGLE)
+        token = signing.dumps(str(owner.pk), salt="enatega.local.access")
+        pickup = {"address": "Entrada norte", "latitude": 10.1, "longitude": -84.2}
+        response = self._api("/api/portal/settings", "put", {"pickupLocation": pickup}, token)
+        self.assertEqual(response.status_code, 200, response.content)
+        self.assertEqual(response.json()["settings"]["pickupLocation"], pickup)
+        reloaded = self._api("/api/portal/settings", token=token)
+        self.assertEqual(reloaded.json()["settings"]["pickupLocation"], pickup)
+        response = self._api("/api/portal/settings", "put", {"deliverySettings": {"other": True}}, token)
+        self.assertEqual(response.json()["settings"]["pickupLocation"], pickup)
+        self.restaurant.refresh_from_db()
+        self.assertEqual(self.restaurant.location["coordinates"], [-84.0, 9.0])
+        rider_account = DemoAccount.objects.create(
+            identifier="single-pickup-rider@example.test", role=DemoAccount.Role.RIDER,
+            mode=DemoAccount.Mode.SINGLE, password_hash=make_password("test"),
+        )
+        rider = RiderProfile.objects.create(
+            account=rider_account, business=business, vehicle_type=RiderProfile.VehicleType.CAR,
+        )
+        SingleVendorOrder.objects.create(
+            customer=self.customer, business=business, assigned_rider=rider,
+            order_id="SV-PICKUP", status="READY_FOR_PICKUP",
+            order_amount="5", delivery_charges="0", order_date=timezone.now(),
+        )
+        rider_token = signing.dumps(str(rider_account.pk), salt="enatega.local.access")
+        query = "{ riderOrders { orderId orderState restaurant { name address location { coordinates } } } }"
+        response = self._api("/graphql", "post", {"query": query}, rider_token)
+        self.assertNotIn("errors", response.json())
+        restaurant = response.json()["data"]["riderOrders"][0]["restaurant"]
+        self.assertEqual(restaurant["name"], "Tienda propia")
+        self.assertEqual(restaurant["address"], "Entrada norte")
+        self.assertEqual(restaurant["location"]["coordinates"], [-84.2, 10.1])
+
+    def test_single_business_with_restaurant_saves_pickup_to_its_restaurant(self):
+        owner = DemoAccount.objects.create(
+            identifier="single-linked-owner@example.test", role=DemoAccount.Role.STORE,
+            mode=DemoAccount.Mode.SINGLE, password_hash=make_password("test"),
+        )
+        restaurant = Restaurant.objects.create(name="Local", slug="single-linked")
+        BusinessProfile.objects.create(
+            owner=owner, name="Local", mode=BusinessProfile.Mode.SINGLE, restaurant=restaurant,
+        )
+        token = signing.dumps(str(owner.pk), salt="enatega.local.access")
+        pickup = {"address": "Entrada", "latitude": 10.0, "longitude": -84.0}
+        response = self._api("/api/portal/settings", "put", {"pickupLocation": pickup}, token)
+        self.assertEqual(response.status_code, 200, response.content)
+        restaurant.refresh_from_db()
+        self.assertEqual(restaurant.address, "Entrada")
+        self.assertEqual(restaurant.location["coordinates"], [-84.0, 10.0])
+
+    def test_product_visibility_can_be_changed_without_changing_other_fields(self):
+        for active in (False, True):
+            response = self._api(
+                f"/api/portal/products/{self.product.pk}",
+                "put", {"isActive": active}, self.owner_token,
+            )
+            self.assertEqual(response.status_code, 200, response.content)
+            self.assertEqual(response.json()["product"]["isActive"], active)
+            self.product.refresh_from_db()
+            self.variation.refresh_from_db()
+            self.assertEqual(self.product.title, "Rice Bowl")
+            self.assertEqual(self.variation.price, Decimal("5.00"))
+
+    def test_assignment_uses_saved_pickup_location_without_delivery_zone(self):
+        self.business.delivery_zone = None
+        self.business.save(update_fields=["delivery_zone"])
+        self.restaurant.location = {}
+        self.restaurant.save(update_fields=["location"])
+        rider_account = DemoAccount.objects.create(
+            identifier="zone-rider@example.test", role=DemoAccount.Role.RIDER,
+            mode=DemoAccount.Mode.MULTI, password_hash=make_password("test-password"),
+            name="Rider",
+        )
+        rider = RiderProfile.objects.create(
+            account=rider_account, business=self.business, zone=None,
+            vehicle_type=RiderProfile.VehicleType.BICYCLE, is_available=True,
+            latitude="9.001", longitude="-84.001",
+        )
+        order = MultiVendorOrder.objects.create(
+            customer=self.customer, business=self.business, order_id="MV-ZONE",
+            order_amount="5.00", delivery_charges="0.00",
+            order_date=timezone.now(), address={"latitude": "50.0", "longitude": "10.0"},
+        )
+        path = f"/api/portal/orders/{order.order_id}/assign-best-rider"
+        response = self._api(path, "post", {}, self.owner_token)
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(response.json()["error"]["code"], "PICKUP_LOCATION_REQUIRED")
+        order.refresh_from_db()
+        self.assertIsNone(order.assigned_rider_id)
+
+        pickup = {"address": "Local", "latitude": 9.0, "longitude": -84.0}
+        response = self._api(
+            "/api/portal/settings", "put", {"pickupLocation": pickup}, self.owner_token,
+        )
+        self.assertEqual(response.status_code, 200, response.content)
+        response = self._api(path, "post", {}, self.owner_token)
+        self.assertEqual(response.status_code, 200, response.content)
+        order.refresh_from_db()
+        self.assertEqual(order.assigned_rider_id, rider.pk)
+
+    def test_platform_delivery_rider_receives_orders_without_exposing_other_businesses(self):
+        account = DemoAccount.objects.create(
+            identifier="platform-rider@example.test", role=DemoAccount.Role.RIDER,
+            mode=DemoAccount.Mode.MULTI, password_hash=make_password("test-password"), name="Rider",
+        )
+        rider = RiderProfile.objects.create(
+            account=account, vehicle_type="motorbike", platform_delivery_approved=True,
+            is_available=True, latitude="9.001", longitude="-84.001",
+        )
+        taxi_account = DemoAccount.objects.create(
+            identifier="taxi-only@example.test", role=DemoAccount.Role.RIDER,
+            mode=DemoAccount.Mode.MULTI, password_hash=make_password("test-password"), name="Taxi",
+        )
+        RiderProfile.objects.create(
+            account=taxi_account, vehicle_type="car", is_available=True,
+            latitude="9.000", longitude="-84.000",
+        )
+        order = MultiVendorOrder.objects.create(
+            customer=self.customer, business=self.business, order_id="MV-PLATFORM",
+            order_amount="5.00", delivery_charges="0.00", order_date=timezone.now(), address={},
+        )
+        response = self._api(
+            f"/api/portal/orders/{order.order_id}/assign-best-rider", "post", {}, self.owner_token,
+        )
+        self.assertEqual(response.status_code, 200, response.content)
+        order.refresh_from_db()
+        self.assertEqual(order.assigned_rider_id, rider.pk)
+        token = signing.dumps(str(account.pk), salt="enatega.local.access")
+        result = self._api("/graphql", "post", {"query": "{ riderOrders { orderId } }"}, token).json()
+        self.assertEqual(result["data"]["riderOrders"][0]["orderId"], "MV-PLATFORM")
+        taxi_token = signing.dumps(str(taxi_account.pk), salt="enatega.local.access")
+        other = self._api("/graphql", "post", {"query": "{ riderOrders { orderId } }"}, taxi_token).json()
+        self.assertEqual(other["data"]["riderOrders"], [])
+
+    def test_selected_vehicle_rates_are_saved_and_stale_quotes_are_rejected(self):
+        query = """
+          mutation($restaurant: String!, $items: [OrderInput!]!, $address: AddressInput!,
+                   $date: String!, $vehicle: String, $rate: Decimal, $delivery: Float!) {
+            placeOrder(
+              restaurant: $restaurant, orderInput: $items, paymentMethod: "COD",
+              tipping: 0, taxationAmount: 0, deliveryCharges: $delivery, address: $address,
+              orderDate: $date, isPickedUp: false, requestedVehicle: $vehicle,
+              quotedRiderRate: $rate
+            ) {
+              orderId orderAmount deliveryCharges taxationAmount requestedVehicle riderRate
+            }
+          }
+        """
+        variables = {
+            "restaurant": str(self.restaurant.pk),
+            "items": [{
+                "food": str(self.product.pk), "variation": str(self.variation.pk),
+                "quantity": 1, "addons": [],
+            }],
+            "address": {
+                "label": "Home", "deliveryAddress": "Main Street", "details": "",
+                "longitude": "-84", "latitude": "9",
+            },
+            "date": timezone.now().isoformat(),
+        }
+        public_rates = self._api(
+            "/graphql", "post",
+            {"query": "{ publicRiderRates { bicycle motorbike car } }"},
+        ).json()
+        self.assertNotIn("errors", public_rates, public_rates)
+        self.assertEqual(Decimal(public_rates["data"]["publicRiderRates"]["bicycle"]), Decimal("700"))
+        for vehicle, rate in (("skateboard", "700"), ("bicycle", None)):
+            response = self._api(
+                "/graphql", "post",
+                {"query": query, "variables": {**variables, "vehicle": vehicle, "rate": rate, "delivery": 700}},
+                self.customer_token,
+            )
+            self.assertEqual(response.json()["errors"][0]["extensions"]["code"], "BAD_USER_INPUT")
+        self.assertEqual(MultiVendorOrder.objects.count(), 0)
+        for vehicle, rate in (("bicycle", "700"), ("motorbike", "1000"), ("car", "1000")):
+            response = self._api(
+                "/graphql", "post",
+                {"query": query, "variables": {**variables, "vehicle": vehicle, "rate": rate, "delivery": float(rate)}},
+                self.customer_token,
+            )
+            result = response.json()
+            self.assertNotIn("errors", result, result)
+            placed = result["data"]["placeOrder"]
+            self.assertEqual(placed["requestedVehicle"], vehicle)
+            self.assertEqual(Decimal(placed["riderRate"]), Decimal(rate))
+            self.assertEqual(Decimal(str(placed["deliveryCharges"])), Decimal(rate))
+            self.assertEqual(Decimal(str(placed["orderAmount"])), Decimal(rate) + Decimal("5.25"))
+
+        configuration = StoreConfiguration.objects.get(pk=1)
+        configuration.bicycle_rider_rate = Decimal("800")
+        configuration.save(update_fields=["bicycle_rider_rate"])
+        count = MultiVendorOrder.objects.count()
+        response = self._api(
+            "/graphql", "post",
+            {"query": query, "variables": {**variables, "vehicle": "bicycle", "rate": "700", "delivery": 700}},
+            self.customer_token,
+        )
+        self.assertEqual(response.json()["errors"][0]["extensions"]["code"], "RIDER_RATE_CHANGED")
+        self.assertEqual(MultiVendorOrder.objects.count(), count)
+        self.assertEqual(
+            MultiVendorOrder.objects.get(requested_vehicle="bicycle").rider_rate,
+            Decimal("700"),
+        )
+
+        self.restaurant.free_delivery = True
+        self.restaurant.save(update_fields=["free_delivery"])
+        response = self._api(
+            "/graphql", "post",
+            {"query": query, "variables": {**variables, "vehicle": "bicycle", "rate": "800", "delivery": 800}},
+            self.customer_token,
+        )
+        self.assertEqual(response.json()["errors"][0]["extensions"]["code"], "DELIVERY_PRICE_CHANGED")
+        self.assertEqual(MultiVendorOrder.objects.count(), count)
+        response = self._api(
+            "/graphql", "post",
+            {"query": query, "variables": {**variables, "vehicle": "bicycle", "rate": "800", "delivery": 0}},
+            self.customer_token,
+        )
+        result = response.json()
+        self.assertNotIn("errors", result, result)
+        self.assertEqual(result["data"]["placeOrder"]["deliveryCharges"], 0)
+        self.assertEqual(Decimal(result["data"]["placeOrder"]["riderRate"]), Decimal("800"))
+
+    def test_assignment_respects_requested_vehicle(self):
+        order = MultiVendorOrder.objects.create(
+            customer=self.customer, business=self.business, order_id="MV-VEHICLE",
+            order_amount="705.00", delivery_charges="700.00", requested_vehicle="bicycle",
+            rider_rate="700.00", order_date=timezone.now(),
+            address={"latitude": "9.0", "longitude": "-84.0"},
+        )
+        for vehicle in ("motorbike", "bicycle"):
+            account = DemoAccount.objects.create(
+                identifier=f"{vehicle}@example.test", role=DemoAccount.Role.RIDER,
+                mode=DemoAccount.Mode.MULTI, password_hash=make_password("test-password"),
+                name=vehicle,
+            )
+            RiderProfile.objects.create(
+                account=account, business=self.business, zone=self.zone,
+                vehicle_type=vehicle, is_available=True,
+                latitude="9.001", longitude="-84.001",
+            )
+        response = self._api(
+            f"/api/portal/orders/{order.order_id}/assign-best-rider",
+            "post", {}, self.owner_token,
+        )
+        self.assertEqual(response.status_code, 200, response.content)
+        order.refresh_from_db()
+        self.assertEqual(order.assigned_rider.vehicle_type, "bicycle")
+        another_order = MultiVendorOrder.objects.create(
+            customer=self.customer, business=self.business, order_id="MV-BICYCLE-2",
+            order_amount="705.00", delivery_charges="700.00", requested_vehicle="bicycle",
+            rider_rate="700.00", order_date=timezone.now(),
+            address={"latitude": "9.0", "longitude": "-84.0"},
+        )
+        response = self._api(
+            f"/api/portal/orders/{another_order.order_id}/assign-best-rider",
+            "post", {}, self.owner_token,
+        )
+        self.assertNotEqual(response.status_code, 200)
+        another_order.refresh_from_db()
+        self.assertIsNone(another_order.assigned_rider_id)
+
+    def test_customer_can_track_only_their_multivendor_order_by_id_or_number(self):
+        order = MultiVendorOrder.objects.create(
+            customer=self.customer,
+            business=self.business,
+            order_id="MV-TRACK-1",
+            status="PREPARING",
+            order_amount="12.00",
+            delivery_charges="2.00",
+            order_date=timezone.now(),
+        )
+        SingleVendorOrder.objects.create(
+            pk=order.pk,
+            customer=self.customer,
+            order_id="SV-TRACK-1",
+            order_amount="50.00",
+            delivery_charges="0.00",
+            order_date=timezone.now(),
+        )
+        query = """
+          query($id: String!) {
+            orderDetails(id: $id) {
+              _id orderId orderStatus orderAmount
+              restaurant { name shopType }
+            }
+          }
+        """
+        for order_id in (str(order.pk), order.order_id):
+            response = self._api(
+                "/graphql", "post",
+                {"query": query, "variables": {"id": order_id}},
+                self.customer_token,
+            )
+            result = response.json()
+            self.assertNotIn("errors", result, result)
+            self.assertEqual(result["data"]["orderDetails"]["orderId"], order.order_id)
+            self.assertEqual(result["data"]["orderDetails"]["restaurant"]["name"], "Portal Kitchen")
+            self.assertEqual(result["data"]["orderDetails"]["restaurant"]["shopType"], "restaurant")
+
+        other_customer = DemoAccount.objects.create(
+            identifier="other-customer@example.test",
+            role=DemoAccount.Role.CUSTOMER,
+            mode=DemoAccount.Mode.MULTI,
+            password_hash=make_password("customer-password"),
+            name="Other Customer",
+        )
+        other_token = signing.dumps(str(other_customer.pk), salt="enatega.local.access")
+        for token in (None, other_token):
+            response = self._api(
+                "/graphql", "post",
+                {"query": query, "variables": {"id": order.order_id}},
+                token,
+            )
+            result = response.json()
+            self.assertIsNone(result["data"]["orderDetails"])
+            if token is None:
+                self.assertEqual(result["errors"][0]["extensions"]["code"], "UNAUTHENTICATED")
+
+    def test_offer_schedule_is_validated_and_controls_when_discount_applies(self):
+        path = "/api/portal/offers"
+        payload = {"variationId": self.variation.pk, "section": "WEEKLY", "discountValue": 10}
+        now = timezone.now()
+        start = (now + timedelta(days=1)).isoformat()
+        end = (now + timedelta(days=2)).isoformat()
+
+        reversed_dates = self._api(
+            path, "post", {**payload, "startsAt": end, "endsAt": start}, self.owner_token,
+        )
+        self.assertEqual(reversed_dates.status_code, 400, reversed_dates.content)
+        past_end = self._api(
+            path, "post", {**payload, "endsAt": (now - timedelta(hours=1)).isoformat()},
+            self.owner_token,
+        )
+        self.assertEqual(past_end.status_code, 400, past_end.content)
+
+        created = self._api(
+            path, "post", {**payload, "startsAt": start, "endsAt": end}, self.owner_token,
+        )
+        self.assertEqual(created.status_code, 201, created.content)
+        offer = created.json()["offer"]
+        self.assertEqual(offer["status"], "scheduled")
+        deal = ProductDeal.objects.get(pk=offer["id"])
+        self.assertFalse(deal.is_live())
+        self.assertFalse(ProductDeal.objects.filter(ProductDeal.live_filter()).exists())
+
+        deal.starts_at = now - timedelta(hours=1)
+        deal.save(update_fields=["starts_at"])
+        self.assertTrue(deal.is_live())
+        self.assertEqual(deal.status(), "live")
+        self.assertTrue(ProductDeal.objects.filter(ProductDeal.live_filter()).exists())
+
+        deal.ends_at = now - timedelta(minutes=1)
+        deal.save(update_fields=["ends_at"])
+        self.assertEqual(deal.status(), "expired")
+        self.assertFalse(ProductDeal.objects.filter(ProductDeal.live_filter()).exists())
+
+        cleared = self._api(
+            f"/api/portal/offers/{deal.pk}", "put", {"startsAt": None, "endsAt": ""},
+            self.owner_token,
+        )
+        self.assertEqual(cleared.status_code, 200, cleared.content)
+        self.assertEqual(cleared.json()["offer"]["status"], "live")
+        self.assertIsNone(cleared.json()["offer"]["endsAt"])
+
+    def test_rider_shares_location_goes_available_and_is_found_by_dispatch(self):
+        account = DemoAccount.objects.create(
+            identifier="findable-rider@example.test", role=DemoAccount.Role.RIDER,
+            mode=DemoAccount.Mode.MULTI, password_hash=make_password("test"), name="Findable",
+        )
+        RiderProfile.objects.create(
+            account=account, business=self.business,
+            vehicle_type=RiderProfile.VehicleType.MOTORBIKE,
+        )
+        token = signing.dumps(str(account.pk), salt="enatega.local.access")
+        toggle = {"query": "mutation($id: String!) { toggleAvailablity(id: $id) { _id available } }",
+                  "variables": {"id": str(account.pk)}}
+        located = lambda lat, lon: {  # noqa: E731
+            "query": "mutation($lat: String!, $lon: String!) { updateRiderLocation(latitude: $lat, longitude: $lon) { _id location { coordinates } } }",
+            "variables": {"lat": lat, "lon": lon},
+        }
+
+        order = MultiVendorOrder.objects.create(
+            customer=self.customer, business=self.business, order_id="MV-FIND",
+            order_amount="5.00", delivery_charges="0.00", order_date=timezone.now(),
+        )
+        path = f"/api/portal/orders/{order.order_id}/assign-best-rider"
+        self.assertEqual(self._api(path, "post", {}, self.owner_token).status_code, 409)
+
+        denied = self._api("/graphql", "post", toggle, token).json()
+        self.assertEqual(denied["errors"][0]["extensions"]["code"], "LOCATION_REQUIRED")
+        for bad in (located("999", "-84"), located("abc", "-84"), located("0", "0")):
+            self.assertIn("errors", self._api("/graphql", "post", bad, token).json())
+
+        saved = self._api("/graphql", "post", located("9.001", "-84.001"), token).json()
+        self.assertNotIn("errors", saved, saved)
+        self.assertEqual(saved["data"]["updateRiderLocation"]["location"]["coordinates"], [-84.001, 9.001])
+        enabled = self._api("/graphql", "post", toggle, token).json()
+        self.assertTrue(enabled["data"]["toggleAvailablity"]["available"])
+
+        other = self._api("/graphql", "post", {**toggle, "variables": {"id": "999999"}}, token).json()
+        self.assertEqual(other["errors"][0]["extensions"]["code"], "FORBIDDEN")
+        anonymous = self._api("/graphql", "post", located("9", "-84"))
+        self.assertEqual(anonymous.json()["errors"][0]["extensions"]["code"], "UNAUTHENTICATED")
+
+        assigned = self._api(path, "post", {}, self.owner_token)
+        self.assertEqual(assigned.status_code, 200, assigned.content)
+        self.assertEqual(assigned.json()["assignedRider"]["id"], str(account.pk))
 
     def test_registration_login_and_business_product_isolation(self):
         registered = self._api(
@@ -1506,6 +2669,145 @@ class BusinessPortalApiTests(TestCase):
         self.business.refresh_from_db()
         self.assertEqual(self.business.name, "Updated Kitchen")
 
+    def test_opening_hours_can_be_updated_and_invalid_hours_are_rejected(self):
+        hours = [
+            {"day": "FRI", "times": [
+                {"startTime": ["9", "00"], "endTime": ["14", "00"]},
+                {"startTime": ["18", "00"], "endTime": ["02", "00"]},
+            ]},
+            {"day": "SAT", "times": []},
+        ]
+        response = self._api(
+            "/api/portal/settings", "put",
+            {"openingTimes": hours, "isAvailable": True}, self.owner_token,
+        )
+        self.assertEqual(response.status_code, 200, response.content)
+        self.assertEqual(response.json()["settings"]["openingTimes"][0]["times"][0]["startTime"], ["09", "00"])
+        self.restaurant.refresh_from_db()
+        stored = self.restaurant.opening_times
+        self.assertEqual(self._api("/api/portal/settings", token=self.owner_token).json()["settings"]["openingTimes"], stored)
+
+        for invalid_hours in (
+            [{"day": "FRI", "times": [{"startTime": ["25", "00"], "endTime": ["10", "00"]}]}],
+            [{"day": "FRI", "times": []}, {"day": "FRI", "times": []}],
+            [{"day": "FRI", "times": [{"startTime": ["10", "00"], "endTime": ["10", "00"]}]}],
+        ):
+            invalid = self._api(
+                "/api/portal/settings", "put",
+                {"openingTimes": invalid_hours, "isAvailable": False}, self.owner_token,
+            )
+            self.assertEqual(invalid.status_code, 400, invalid.content)
+            self.restaurant.refresh_from_db()
+            self.assertEqual(self.restaurant.opening_times, stored)
+            self.assertTrue(self.restaurant.is_available)
+
+    def test_manual_status_is_owned_temporary_and_independent_of_settings_form(self):
+        unauthorized = self._api("/api/portal/restaurant-status", "post", {"action": "open"})
+        self.assertEqual(unauthorized.status_code, 401)
+        self.restaurant.opening_times = []
+        self.restaurant.save(update_fields=["opening_times"])
+        opened = self._api("/api/portal/restaurant-status", "post", {"action": "open"}, self.owner_token)
+        self.assertEqual(opened.status_code, 200, opened.content)
+        self.assertTrue(opened.json()["settings"]["isOpen"])
+        self.assertIsNone(opened.json()["settings"]["openingOverrideUntil"])
+        closed = self._api("/api/portal/restaurant-status", "post", {"action": "close"}, self.owner_token)
+        self.assertFalse(closed.json()["settings"]["isOpen"])
+        scheduled = self._api("/api/portal/restaurant-status", "post", {"action": "schedule"}, self.owner_token)
+        self.assertIsNone(scheduled.json()["settings"]["openingOverride"])
+        self.assertFalse(scheduled.json()["settings"]["isOpen"])
+        self.restaurant.is_active = False
+        self.restaurant.save(update_fields=["is_active"])
+        denied = self._api("/api/portal/restaurant-status", "post", {"action": "open"}, self.owner_token)
+        self.assertEqual(denied.status_code, 400)
+
+    @patch("catalog.services.opening_hours.timezone.now")
+    def test_manual_override_expires_at_the_next_schedule_transition(self, now):
+        now.return_value = datetime(2026, 12, 18, 14, 0, tzinfo=datetime_timezone.utc)
+        self.restaurant.opening_times = [
+            {"day": "FRI", "times": [{"startTime": ["09", "00"], "endTime": ["17", "00"]}]},
+        ]
+        self.restaurant.save(update_fields=["opening_times"])
+        response = self._api(
+            "/api/portal/restaurant-status", "post", {"action": "open"}, self.owner_token,
+        )
+        self.assertEqual(response.status_code, 200, response.content)
+        self.restaurant.refresh_from_db()
+        self.assertEqual(self.restaurant.opening_override_until, datetime(2026, 12, 18, 15, 0, tzinfo=datetime_timezone.utc))
+        self.assertTrue(restaurant_is_open(self.restaurant, now.return_value))
+        self.assertTrue(restaurant_is_open(self.restaurant, self.restaurant.opening_override_until))
+        response = self.client.post(
+            "/graphql",
+            data=json.dumps({"query": "query($id: ID) { restaurant(id: $id) { openingOverride openingOverrideUntil } }", "variables": {"id": str(self.restaurant.pk)}}),
+            content_type="application/json",
+        )
+        self.assertNotIn("errors", response.json(), response.content)
+        self.assertTrue(response.json()["data"]["restaurant"]["openingOverride"])
+
+    def test_multivendor_checkout_uses_published_fee_and_rounded_unit_price(self):
+        self.business.delivery_settings = {"deliveryRate": "625.20"}
+        self.business.save(update_fields=["delivery_settings"])
+        self.variation.price = Decimal("10.01")
+        self.variation.save(update_fields=["price"])
+        ProductDeal.objects.create(
+            variation=self.variation,
+            section=ProductDeal.Section.WEEKLY,
+            discount_type=ProductDeal.DiscountType.PERCENTAGE,
+            discount_value=50,
+        )
+        response = self.client.post(
+            "/graphql",
+            data=json.dumps({
+                "query": """query($id: ID) {
+                    restaurant(id: $id) {
+                        deliveryRate freeDelivery tax
+                        categories { foods { variations { discountedUnitPrice } } }
+                    }
+                }""",
+                "variables": {"id": str(self.restaurant.pk)},
+            }),
+            content_type="application/json",
+        )
+        self.assertNotIn("errors", response.json(), response.content)
+        restaurant = response.json()["data"]["restaurant"]
+        self.assertEqual(restaurant["deliveryRate"], 625.2)
+        self.assertFalse(restaurant["freeDelivery"])
+        self.assertEqual(restaurant["categories"][0]["foods"][0]["variations"][0]["discountedUnitPrice"], 5.01)
+
+        mutation = """mutation($restaurant: String!, $items: [OrderInput!]!, $date: String!, $address: AddressInput!) {
+            placeOrder(restaurant: $restaurant, orderInput: $items, paymentMethod: "COD",
+                tipping: 0, taxationAmount: 0, deliveryCharges: 0, address: $address,
+                orderDate: $date, isPickedUp: false) { orderAmount }
+        }"""
+        variables = {
+            "restaurant": str(self.restaurant.pk),
+            "items": [{"food": str(self.product.pk), "variation": str(self.variation.pk), "quantity": 2, "addons": []}],
+            "date": timezone.now().isoformat(),
+            "address": {"label": "Home", "deliveryAddress": "Main Street", "longitude": "-84", "latitude": "9"},
+        }
+        response = self.client.post(
+            "/graphql", data=json.dumps({"query": mutation, "variables": variables}),
+            content_type="application/json", HTTP_AUTHORIZATION=f"Bearer {self.customer_token}",
+        )
+        self.assertNotIn("errors", response.json(), response.content)
+        self.assertEqual(response.json()["data"]["placeOrder"]["orderAmount"], 635.72)
+
+        self.restaurant.free_delivery = True
+        self.restaurant.save(update_fields=["free_delivery"])
+        free_delivery = self.client.post(
+            "/graphql", data=json.dumps({"query": mutation, "variables": variables}),
+            content_type="application/json", HTTP_AUTHORIZATION=f"Bearer {self.customer_token}",
+        )
+        self.assertNotIn("errors", free_delivery.json(), free_delivery.content)
+        self.assertEqual(free_delivery.json()["data"]["placeOrder"]["orderAmount"], 10.52)
+
+        variables["address"]["longitude"] = "0"
+        variables["address"]["latitude"] = "0"
+        invalid = self.client.post(
+            "/graphql", data=json.dumps({"query": mutation, "variables": variables}),
+            content_type="application/json", HTTP_AUTHORIZATION=f"Bearer {self.customer_token}",
+        )
+        self.assertEqual(invalid.json()["errors"][0]["extensions"]["code"], "BAD_USER_INPUT")
+
     def test_multivendor_checkout_is_listed_and_best_rider_is_assigned(self):
         near_rider = DemoAccount.objects.create(
             identifier="near-rider@example.test",
@@ -1587,6 +2889,19 @@ class BusinessPortalApiTests(TestCase):
         self.assertEqual(response.status_code, 200)
         payload = response.json()
         self.assertNotIn("errors", payload, payload)
+        original_request = response.wsgi_request.body
+        self.restaurant.opening_times = []
+        self.restaurant.save(update_fields=["opening_times"])
+        closed_response = self.client.post(
+            "/graphql",
+            data=original_request,
+            content_type="application/json",
+            HTTP_AUTHORIZATION=f"Bearer {self.customer_token}",
+        )
+        self.assertEqual(
+            closed_response.json()["errors"][0]["extensions"]["code"],
+            "RESTAURANT_UNAVAILABLE",
+        )
         placed = payload["data"]["placeOrder"]
         self.assertEqual(placed["orderStatus"], "PENDING")
         self.assertEqual(placed["orderAmount"], 13.5)

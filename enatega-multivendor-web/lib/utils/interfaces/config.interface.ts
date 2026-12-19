@@ -1,5 +1,4 @@
 export interface IConfigProps {
-  GOOGLE_MAPS_KEY: string;
   GOOGLE_CLIENT_ID: string;
   STRIPE_PUBLIC_KEY: string;
   PAYPAL_KEY: string;

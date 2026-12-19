@@ -75,7 +75,6 @@ const CustomGoogleMapsLocationZoneBounds: React.FC<
       { lat: center.lat + latOffset, lng: center.lng + lngOffset },
       { lat: center.lat - latOffset, lng: center.lng + lngOffset },
       { lat: center.lat - latOffset, lng: center.lng - lngOffset },
-      { lat: center.lat + latOffset, lng: center.lng - lngOffset },
     ];
   };
 
@@ -127,10 +126,7 @@ const CustomGoogleMapsLocationZoneBounds: React.FC<
   };
 
   const onClickMap = (point: ILocationPoint) => {
-    setPath([
-      ...path,
-      point,
-    ]);
+    setPath(deliveryZoneType === 'point' ? [point] : [...path, point]);
   };
 
   const onSetCenterAndPolygon = () => {
@@ -141,8 +137,14 @@ const CustomGoogleMapsLocationZoneBounds: React.FC<
       _path[0].length > 0 &&
       _path[0][0].length > 0
     ) {
-      setPath(transformPolygon(_path[0]));
-      setCenter(calculatePolygonCentroid(_path[0]));
+      const points = transformPolygon(_path[0]);
+      setPath(points);
+      if (points.length === 1) {
+        setDeliveryZoneType('point');
+        setCenter(points[0]);
+      } else {
+        setCenter(calculatePolygonCentroid(_path[0]));
+      }
     }
   };
 

@@ -51,7 +51,7 @@ export default function ZoneMain({
   const debouncedSearch = useDebounce(globalFilterValue, 500);
 
   // Query
-  const { data, loading } = useQueryGQL(GET_ZONES_PAGINATED, {
+  const { data, loading, error } = useQueryGQL(GET_ZONES_PAGINATED, {
     page: currentPage,
     limit: rowsPerPage,
     search: debouncedSearch || undefined,
@@ -123,6 +123,7 @@ export default function ZoneMain({
 
   return (
     <div className="pt-5">
+      {error && <p role="alert" className="mb-3 text-red-600">{error.message}</p>}
       <Table
         header={
           <RidersTableHeader

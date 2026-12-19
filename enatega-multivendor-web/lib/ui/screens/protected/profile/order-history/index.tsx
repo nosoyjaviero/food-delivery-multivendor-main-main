@@ -61,7 +61,6 @@ export default function OrderHistoryScreen() {
     variables: {
       page,
       limit,
-      ...(isSingleVendor ? {} : { offset: 0 }),
     },
   });
 
@@ -143,7 +142,6 @@ export default function OrderHistoryScreen() {
         variables: {
           page: nextPage,
           limit,
-          offset: 0,
         },
       });
     }

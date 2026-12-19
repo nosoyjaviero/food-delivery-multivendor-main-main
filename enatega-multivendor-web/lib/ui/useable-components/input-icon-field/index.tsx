@@ -7,7 +7,6 @@ import { IIconTextFieldProps } from "@/lib/utils/interfaces";
 import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
 
 // Prime React
-import { IconField } from "primereact/iconfield";
 import { InputIcon } from "primereact/inputicon";
 import { InputText } from "primereact/inputtext";
 
@@ -28,28 +27,32 @@ export default function CustomIconTextField({
   ...props
 }: IIconTextFieldProps) {
   const { icon, position, style } = iconProperties;
+  const iconPositionClass =
+    position === "left" ? "p-icon-field-left" : "p-icon-field-right";
 
-  return !isLoading ?
-      <IconField iconPosition={position} className="w-full">
-        <InputIcon style={style}>
-          <FontAwesomeIcon icon={icon} />
-        </InputIcon>
+  return !isLoading ? (
+    <div className={`p-icon-field ${iconPositionClass} w-full`}>
+      <InputIcon style={style}>
+        <FontAwesomeIcon icon={icon} />
+      </InputIcon>
 
-        <div className="flex w-full flex-col gap-y-1">
-          {showLabel && (
-            <label htmlFor="username" className="text-sm font-[500]">
-              {placeholder}
-            </label>
+      <div className="flex w-full flex-col gap-y-1">
+        {showLabel && (
+          <label htmlFor="username" className="text-sm font-[500]">
+            {placeholder}
+          </label>
+        )}
+        <InputText
+          className={twMerge(
+            `h-10 w-full rounded-lg border border-gray-300 px-2 text-sm focus:shadow-none focus:outline-none`,
+            className,
           )}
-          <InputText
-            className={twMerge(
-              `h-10 w-full rounded-lg border border-gray-300 px-2 text-sm focus:shadow-none focus:outline-none`,
-              className
-            )}
-            placeholder={placeholder}
-            {...props}
-          />
-        </div>
-      </IconField>
-    : <InputSkeleton showLabel={showLabel} />;
+          placeholder={placeholder}
+          {...props}
+        />
+      </div>
+    </div>
+  ) : (
+    <InputSkeleton showLabel={showLabel} />
+  );
 }

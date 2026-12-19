@@ -15,6 +15,8 @@ npm run dev
 ```
 
 The app runs on `http://localhost:3000`.
+Node debugging is optional; set `NODE_OPTIONS=--inspect=9230` before starting
+the app when needed. Use a distinct port for each running admin.
 
 ## Production
 
@@ -45,6 +47,19 @@ Set `NEXT_PUBLIC_SINGLE_VENDOR_ADMIN_URL` in `.env.local` to the deployed Single
 - Set `NEXT_PUBLIC_MAPS_API_URL` to the backend base URL for place search.
 - The backend provides place search at `/api/maps/search`.
 - Google OAuth client IDs still come from backend configuration.
+
+## Multivendor visual editor
+
+Open `/visual-editor` using an administrator account, or select **Open visual
+editor** in the administrator sidebar or on the Shop Type page. The existing dashboard remains available. The editor uses the
+local backend's `/api/visual-editor` endpoints and `NEXT_PUBLIC_SERVER_URL`;
+see the backend README for migrations and image storage.
+Use **Brand and footer** in the editor to configure the multivendor name, logo,
+and optional custom footer sections. Changes are saved when you click Save;
+the preview is illustrative.
+The existing banner form also uploads PNG, JPEG and WebP images through this
+local endpoint (up to 5 MB). For a hosted backend with its own S3 upload
+mutation, set `NEXT_PUBLIC_BANNER_UPLOAD_MODE=remote` before building.
 
 ## Notes
 

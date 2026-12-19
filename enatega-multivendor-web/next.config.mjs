@@ -64,7 +64,7 @@ const contentSecurityPolicy = [
   "frame-ancestors 'none'",
   "object-src 'none'",
   "form-action 'self'",
-  "img-src 'self' data: blob: https:",
+  `img-src 'self' data: blob: https: ${configuredApiConnectSources.filter((source) => source.startsWith("http")).join(" ")}`,
   "font-src 'self' data: https:",
   "style-src 'self' 'unsafe-inline' https:",
   "script-src 'self' 'unsafe-inline' 'unsafe-eval' https:",
@@ -87,6 +87,7 @@ const allowedDevOrigins = [
 
 /** @type {import('next').NextConfig} */
 const nextConfig = {
+  devIndicators: false,
   allowedDevOrigins,
   outputFileTracingRoot: projectRoot,
   outputFileTracingIncludes: {

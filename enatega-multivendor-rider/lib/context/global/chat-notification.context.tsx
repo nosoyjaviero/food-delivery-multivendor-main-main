@@ -252,6 +252,7 @@ export const ChatNotificationProvider = ({
   ]);
 
   const reconcilePresentedNotifications = useCallback(async () => {
+    if (Platform.OS === "web") return;
     const presented = await Notifications.getPresentedNotificationsAsync();
     presented.forEach((notification) =>
       recordChatNotification(notification, false),
@@ -262,9 +263,11 @@ export const ChatNotificationProvider = ({
     const notificationIds =
       unreadChatsRef.current[orderId]?.notificationIds ?? [];
     setUnreadChats((current) => clearChatUnread(current, orderId));
-    notificationIds.forEach((notificationId) => {
-      void Notifications.dismissNotificationAsync(notificationId);
-    });
+    if (Platform.OS !== "web") {
+      notificationIds.forEach((notificationId) => {
+        void Notifications.dismissNotificationAsync(notificationId);
+      });
+    }
   }, []);
 
   const handleNotificationResponse = useCallback(
@@ -378,7 +381,7 @@ export const ChatNotificationProvider = ({
   }, [hydrated, reconcilePresentedNotifications, recordChatNotification]);
 
   useEffect(() => {
-    if (!userId) return;
+    if (!userId || Platform.OS === "web") return;
     const responseSubscription =
       Notifications.addNotificationResponseReceivedListener((response) => {
         void handleNotificationResponse(response);

@@ -20,7 +20,8 @@ import {
 } from "react";
 
 // Core
-import { Appearance } from "react-native";
+import { Appearance, Platform } from "react-native";
+import { colorScheme as nativeWindColorScheme } from "nativewind";
 
 // Context
 const ThemeContext = createContext<AppThemeContext>({
@@ -52,7 +53,11 @@ export default function AppThemeProvidor({
     const systemTheme = Appearance.getColorScheme();
     const localTheme = await AsyncStorage.getItem("app_theme");
     const theme = localTheme || systemTheme || "dark";
-    Appearance.setColorScheme(theme as app_theme);
+    if (Platform.OS === "web") {
+      nativeWindColorScheme.set(theme as app_theme);
+    } else {
+      Appearance.setColorScheme(theme as app_theme);
+    }
     setCurrentTheme(theme as app_theme);
     setAppTheme(
       theme === "light"
@@ -66,6 +71,9 @@ export default function AppThemeProvidor({
   // Handlers
   const toggleTheme = useCallback((val: app_theme) => {
     const updatedVal = val === "light" ? "dark" : "light";
+    if (Platform.OS === "web") {
+      nativeWindColorScheme.set(updatedVal);
+    }
     setAppTheme(Colors[updatedVal]);
     setCurrentTheme(updatedVal);
     // Appearance.setColorScheme(val === "light" ? "dark" : "light");

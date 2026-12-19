@@ -26,6 +26,7 @@ export interface IVariation {
   _id: string;
   title: string;
   price: number;
+  discountedUnitPrice?: number | null;
   discounted?: boolean;
   addons: string[];
   isOutOfStock?: boolean;

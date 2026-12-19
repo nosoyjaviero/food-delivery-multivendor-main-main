@@ -362,6 +362,10 @@ export const useDispatchOrderUI = () => {
       (status: IDropdownSelectItem) => status.code === rowData?.orderStatus
     );
 
+    if (!currentStatus) {
+      return <Tag value={rowData.orderStatus} />;
+    }
+
     return (
       <Dropdown
         value={currentStatus}

@@ -13,6 +13,7 @@ import { useTranslations } from "next-intl";
 import homeTabSvg from "@/lib/utils/assets/svg/houseTabsvg";
 import { useAppMode } from "@/lib/mode";
 import { FiSearch } from "react-icons/fi";
+import { FaTaxi } from "react-icons/fa";
 
 export default function HomeLayout({
   children,
@@ -54,6 +55,7 @@ export default function HomeLayout({
   const isBrowse = pathname === "/browse";
 
   const t = useTranslations();
+  const taxiT = useTranslations("Taxi");
 
   return (
     <div className="flex min-h-full w-full flex-col">
@@ -107,6 +109,12 @@ export default function HomeLayout({
                 label={t("tab_store")}
                 onClick={() => onChangeScreen("Store")}
                 Icon={StoreSvg}
+              />
+              <TabItem
+                active={false}
+                label={taxiT("tab_label")}
+                onClick={() => router.push("/taxi")}
+                Icon={FaTaxi}
               />
             </>
           )}

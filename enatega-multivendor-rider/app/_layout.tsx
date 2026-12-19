@@ -20,6 +20,7 @@ import { ConfigurationProvider } from "@/lib/context/global/configuration.contex
 import { LocationProvider } from "@/lib/context/global/location.context";
 import { SoundProvider } from "@/lib/context/global/sound.context";
 import { UserProvider } from "@/lib/context/global/user.context";
+import { TaxiDriverProvider } from "@/lib/context/global/taxi-driver.context";
 import { ChatNotificationProvider } from "@/lib/context/global/chat-notification.context";
 import { ApolloProvider } from "@apollo/client";
 
@@ -97,6 +98,7 @@ function ModeAwareApp({ fontsLoaded }: { fontsLoaded: boolean }) {
               <ChatNotificationProvider>
                 <InternetProvider>
                   <ConfigurationProvider>
+                    <TaxiDriverProvider>
                     <LocationProvider>
                       <SoundProvider>
                         <LocationPermissionComp>
@@ -107,6 +109,7 @@ function ModeAwareApp({ fontsLoaded }: { fontsLoaded: boolean }) {
                         <FlashMessage position="bottom" />
                       </SoundProvider>
                     </LocationProvider>
+                    </TaxiDriverProvider>
                   </ConfigurationProvider>
                 </InternetProvider>
               </ChatNotificationProvider>

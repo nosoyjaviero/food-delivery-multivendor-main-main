@@ -37,14 +37,16 @@ export type ProductCreate = {
   variationName?: string;
 };
 
-export type ProductUpdate = {
+export type ProductUpdate = Partial<{
   title: string;
   description: string;
   image: string;
   isActive: boolean;
   isOutOfStock: boolean;
   price: number;
-};
+}>;
+
+export type OfferStatus = "live" | "scheduled" | "expired" | "paused";
 
 export type Offer = {
   id: string;
@@ -57,6 +59,9 @@ export type Offer = {
   discountType: string;
   discountValue: number;
   isActive: boolean;
+  startsAt: string | null;
+  endsAt: string | null;
+  status: OfferStatus;
 };
 
 export type OfferInput = {
@@ -66,6 +71,8 @@ export type OfferInput = {
   discountType: string;
   discountValue: number;
   isActive: boolean;
+  startsAt?: string | null;
+  endsAt?: string | null;
 };
 
 export type Order = {
@@ -79,6 +86,8 @@ export type Order = {
   customerEmail: string;
   amount: string;
   deliveryCharges: string;
+  requestedVehicle: "bicycle" | "motorbike" | "car" | null;
+  riderRate: string | null;
   tipping: string;
   taxationAmount: string;
   isPickedUp: boolean;
@@ -124,6 +133,17 @@ export type RiderUpdate = {
   longitude?: number;
 };
 
+export type OpeningTime = {
+  day: string;
+  times: Array<{ startTime: string[]; endTime: string[] }>;
+};
+
+export type PickupLocation = {
+  address: string;
+  latitude: number;
+  longitude: number;
+};
+
 export type SettingsDetails = {
   businessName: string;
   mode: "SINGLE" | "MULTI";
@@ -135,6 +155,13 @@ export type SettingsDetails = {
   deliveryTime?: number;
   freeDelivery?: boolean;
   isAvailable?: boolean;
+  isActive?: boolean;
+  hasRestaurant?: boolean;
+  pickupLocation: PickupLocation | null;
+  openingTimes?: OpeningTime[];
+  openingOverride?: boolean | null;
+  openingOverrideUntil?: string | null;
+  isOpen?: boolean;
   currency?: string;
   currencySymbol?: string;
   [key: string]: unknown;
@@ -147,13 +174,13 @@ export type SettingsResponse = {
 
 export type SettingsUpdate = {
   businessName: string;
-  deliveryZoneId: number | null;
-  deliverySettings: unknown;
   deliveryRate?: string | number;
   minimumOrder?: string | number;
   deliveryTime?: number;
   freeDelivery?: boolean;
   isAvailable?: boolean;
+  openingTimes?: OpeningTime[];
+  pickupLocation?: PickupLocation;
 };
 
 export type SettingsUpdateResponse = {
@@ -175,11 +202,13 @@ export type ExchangeRate = {
 
 export class ApiError extends Error {
   status: number;
+  code?: string;
 
-  constructor(message: string, status: number) {
+  constructor(message: string, status: number, code?: string) {
     super(message);
     this.name = "ApiError";
     this.status = status;
+    this.code = code;
   }
 }
 
@@ -238,6 +267,7 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
     throw new ApiError(
       detail ?? `Error del servidor (${response.status}).`,
       response.status,
+      typeof error?.error === "object" ? error.error?.code : undefined,
     );
   }
 
@@ -245,6 +275,11 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
 }
 
 export const portalApi = {
+  searchPlaces(query: string) {
+    return request<{ results: Array<{ label: string; latitude: number; longitude: number }> }>(
+      `/api/maps/search?q=${encodeURIComponent(query)}`,
+    );
+  },
   login(identifier: string, password: string) {
     return request<AuthResult>("/api/portal/auth/login", {
       method: "POST",
@@ -305,7 +340,7 @@ export const portalApi = {
       body: JSON.stringify(input),
     }).then((result) => result.offer);
   },
-  updateOffer(id: string, input: OfferInput) {
+  updateOffer(id: string, input: Partial<OfferInput>) {
     return request<{ offer: Offer }>(`/api/portal/offers/${id}`, {
       method: "PUT",
       body: JSON.stringify(input),
@@ -365,6 +400,18 @@ export const portalApi = {
     return request<SettingsUpdateResponse>("/api/portal/settings", {
       method: "PUT",
       body: JSON.stringify(input),
+    });
+  },
+  updatePickupLocation(pickupLocation: PickupLocation) {
+    return request<SettingsUpdateResponse>("/api/portal/settings", {
+      method: "PUT",
+      body: JSON.stringify({ pickupLocation }),
+    });
+  },
+  setRestaurantStatus(action: "open" | "close" | "schedule") {
+    return request<SettingsUpdateResponse>("/api/portal/restaurant-status", {
+      method: "POST",
+      body: JSON.stringify({ action }),
     });
   },
   exchangeRate() {

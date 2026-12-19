@@ -17,6 +17,10 @@ describe("mode route compatibility", () => {
   });
   it("marks single product routes as incompatible in multi mode", () =>
     expect(isRouteCompatible("/product/food-1", APP_MODES.MULTI)).toBe(false));
+  it("keeps the taxi service in multi-vendor mode only", () => {
+    expect(isRouteCompatible("/taxi", APP_MODES.MULTI)).toBe(true);
+    expect(isRouteCompatible("/taxi", APP_MODES.SINGLE)).toBe(false);
+  });
   it("allows category routes in both app modes", () => {
     expect(isRouteCompatible("/category/thai-cuisine", APP_MODES.MULTI)).toBe(
       true,

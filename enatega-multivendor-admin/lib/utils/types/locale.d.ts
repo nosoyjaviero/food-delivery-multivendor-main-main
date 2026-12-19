@@ -1,1 +1,1 @@
-export type TLocale = 'en' | 'kk' | 'ru';
+export type TLocale = 'en' | 'es' | 'kk' | 'ru';

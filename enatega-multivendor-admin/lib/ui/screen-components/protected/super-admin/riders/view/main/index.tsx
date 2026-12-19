@@ -53,7 +53,7 @@ export default function RidersMain({
   const debouncedSearch = useDebounce(globalFilterValue, 500);
 
   // Query
-  const { data, loading } = useQueryGQL(GET_RIDERS_PAGINATED, {
+  const { data, loading, error } = useQueryGQL(GET_RIDERS_PAGINATED, {
     page: currentPage,
     limit: rowsPerPage,
     search: debouncedSearch || undefined,
@@ -112,6 +112,7 @@ export default function RidersMain({
 
   return (
     <div className="p-3">
+      {error && <p role="alert" className="mb-3 text-red-600">{error.message}</p>}
       <Table
         header={
           <RidersTableHeader

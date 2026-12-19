@@ -1,9 +1,11 @@
 from datetime import timedelta
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
+from math import isfinite
 import re
 from uuid import UUID, uuid4
 
 import graphene
+from graphene.types.generic import GenericScalar
 from google.auth.exceptions import GoogleAuthError
 from google.auth.transport.requests import Request as GoogleAuthRequest
 from google.oauth2 import id_token as google_id_token
@@ -20,18 +22,24 @@ from graphql import GraphQLError
 
 from catalog.models import (
     BusinessProfile,
+    DeliveryZone,
     ExchangeRate,
     MultiVendorOrder,
     Product,
     ProductDeal,
     ProductVariation,
     Restaurant,
+    RiderProfile,
     SingleVendorOrder,
     StoreConfiguration,
 )
 from catalog.services.business_notifications import queue_business_event
+from catalog.services.opening_hours import restaurant_is_open
+from catalog.services.delivery_pricing import delivery_rate
 from catalog.schema import (
+    BannerType,
     CatalogQuery,
+    DeliveryZoneType,
     OrderStubType,
     RestaurantPreviewType,
     ScheduleDataInput,
@@ -39,7 +47,35 @@ from catalog.schema import (
     UpdateSingleVendorCartCount,
     ClearSingleVendorCart,
     ToggleFavoriteFoodSingleVendor,
+    ToggleRiderAvailability,
+    UpdateRiderLocation,
+    _require_admin,
 )
+from taxi.schema import (
+    CancelTaxiTrip,
+    CustomerRespondTaxiCancellation,
+    DriverRespondTaxiCancellation,
+    DeleteTaxiFare,
+    DeleteTaxiPlace,
+    DeleteTaxiRoadSegment,
+    RequestTaxi,
+    SaveTaxiConfiguration,
+    SaveTaxiBaseCenter,
+    SaveTaxiDriver,
+    SaveTaxiFare,
+    SaveTaxiPlace,
+    SaveTaxiRoadSegment,
+    SaveTaxiVehicleType,
+    TaxiCompleteTrip,
+    TaxiMarkPickedUp,
+    TaxiMarkArrived,
+    TaxiQuery,
+    TaxiReleaseTrip,
+    TaxiRespondOffer,
+    TaxiSetSeats,
+    TaxiUpdatePreferences,
+)
+from taxi.applications import ApplicationQuery, SubmitDriverApplication, ReviewDriverApplication
 
 from .models import CustomerAddress, DemoAccount
 
@@ -112,6 +148,7 @@ class CustomerProfileType(graphene.ObjectType):
     is_active = graphene.Boolean(name="isActive")
     stripe_plan_id = graphene.String(name="stripe_plan_id")
     addresses = graphene.List(CustomerProfileAddressType)
+    saved_address = graphene.Field(CustomerProfileAddressType, name="savedAddress")
     favourite = graphene.List(graphene.ID)
 
 
@@ -347,9 +384,25 @@ def _account_from_request(request):
         return None
 
 
-class Query(CatalogQuery, graphene.ObjectType):
+class RiderRatesType(graphene.ObjectType):
+    bicycle = graphene.Decimal(required=True)
+    motorbike = graphene.Decimal(required=True)
+    car = graphene.Decimal(required=True)
+
+
+def _rider_rates_payload(configuration):
+    return {
+        "bicycle": Decimal(configuration.bicycle_rider_rate),
+        "motorbike": Decimal(configuration.motorbike_rider_rate),
+        "car": Decimal(configuration.car_rider_rate),
+    }
+
+
+class Query(CatalogQuery, TaxiQuery, ApplicationQuery, graphene.ObjectType):
     owner_session = graphene.Field(LoginPayload)
     profile = graphene.Field(CustomerProfileType)
+    rider_rates = graphene.Field(RiderRatesType, required=True, name="riderRates")
+    public_rider_rates = graphene.Field(RiderRatesType, required=True, name="publicRiderRates")
     user_favourite = graphene.List(
         RestaurantPreviewType,
         latitude=graphene.Float(),
@@ -364,6 +417,17 @@ class Query(CatalogQuery, graphene.ObjectType):
                 "Authentication required", extensions={"code": "UNAUTHENTICATED"}
             )
         return _login_payload(account)
+
+    @staticmethod
+    def resolve_rider_rates(_root, info):
+        _require_admin(info)
+        configuration = StoreConfiguration.objects.filter(pk=1).first()
+        return _rider_rates_payload(configuration or StoreConfiguration())
+
+    @staticmethod
+    def resolve_public_rider_rates(_root, _info):
+        configuration = StoreConfiguration.objects.filter(pk=1).first()
+        return _rider_rates_payload(configuration or StoreConfiguration())
 
     @staticmethod
     def resolve_profile(_root, info):
@@ -541,7 +605,7 @@ class CreateAddress(graphene.Mutation):
         with transaction.atomic():
             account = DemoAccount.objects.select_for_update().get(pk=account.pk)
             has_selected_address = account.addresses.filter(selected=True).exists()
-            CustomerAddress.objects.create(
+            address = CustomerAddress.objects.create(
                 user=account,
                 label=label,
                 delivery_address=delivery_address,
@@ -550,7 +614,7 @@ class CreateAddress(graphene.Mutation):
                 latitude=latitude,
                 selected=not has_selected_address,
             )
-        return _profile_payload(account)
+        return {**_profile_payload(account), "saved_address": _address_payload(address)}
 
 
 class EditAddress(graphene.Mutation):
@@ -599,7 +663,7 @@ class EditAddress(graphene.Mutation):
                     "updated_at",
                 ]
             )
-        return _profile_payload(account)
+        return {**_profile_payload(account), "saved_address": _address_payload(address)}
 
 
 class DeleteAddress(graphene.Mutation):
@@ -893,10 +957,13 @@ class PlaceOrder(graphene.Mutation):
         order_input = graphene.List(OrderInput, name="orderInput")
         taxation_amount = graphene.Float(name="taxationAmount")
         delivery_charges = graphene.Float(name="deliveryCharges")
+        requested_vehicle = graphene.String(name="requestedVehicle")
+        quoted_rider_rate = graphene.Decimal(name="quotedRiderRate")
 
     Output = OrderStubType
 
     @staticmethod
+    @transaction.atomic
     def mutate(
         _root,
         info,
@@ -911,9 +978,16 @@ class PlaceOrder(graphene.Mutation):
         delivery_charges=0,
         coupon_code=None,
         instructions=None,
+        requested_vehicle=None,
+        quoted_rider_rate=None,
         **kwargs,
     ):
         if not restaurant:
+            if requested_vehicle is not None or quoted_rider_rate is not None:
+                raise GraphQLError(
+                    "La selección de vehículo no está disponible para este pedido.",
+                    extensions={"code": "BAD_USER_INPUT"},
+                )
             return PlaceSingleVendorOrder.mutate(
                 _root,
                 info,
@@ -954,6 +1028,23 @@ class PlaceOrder(graphene.Mutation):
                 "Coupons are not configured in the local backend.",
                 extensions={"code": "COUPON_UNAVAILABLE"},
             )
+        if requested_vehicle is not None:
+            if (
+                is_picked_up
+                or requested_vehicle not in RiderProfile.VehicleType.values
+                or quoted_rider_rate is None
+                or not quoted_rider_rate.is_finite()
+                or quoted_rider_rate < 0
+            ):
+                raise GraphQLError(
+                    "Selecciona un vehículo y una tarifa válidos para la entrega.",
+                    extensions={"code": "BAD_USER_INPUT"},
+                )
+        elif quoted_rider_rate is not None:
+            raise GraphQLError(
+                "Selecciona un vehículo para la tarifa indicada.",
+                extensions={"code": "BAD_USER_INPUT"},
+            )
         if not order_input:
             raise GraphQLError(
                 "The order must contain at least one product.",
@@ -977,12 +1068,13 @@ class PlaceOrder(graphene.Mutation):
             or not tax_amount.is_finite()
             or not delivery_amount.is_finite()
             or min(tip_amount, tax_amount, delivery_amount) < 0
-            or max(tip_amount, tax_amount, delivery_amount) > Decimal("10000")
+            or tip_amount > Decimal("10000")
             or parsed_order_date is None
             or not latitude.is_finite()
             or not longitude.is_finite()
             or not Decimal("-90") <= latitude <= Decimal("90")
             or not Decimal("-180") <= longitude <= Decimal("180")
+            or (not is_picked_up and latitude == 0 and longitude == 0)
             or (not is_picked_up and not address.delivery_address.strip())
         ):
             raise GraphQLError(
@@ -1001,7 +1093,7 @@ class PlaceOrder(graphene.Mutation):
             restaurant_query = Restaurant.objects.filter(
                 Q(slug=restaurant) | Q(pk=restaurant_id)
             )
-        restaurant_obj = restaurant_query.first()
+        restaurant_obj = restaurant_query.select_for_update().first()
         business = (
             BusinessProfile.objects.filter(
                 restaurant=restaurant_obj,
@@ -1016,9 +1108,9 @@ class PlaceOrder(graphene.Mutation):
                 "This restaurant is not registered to receive local orders.",
                 extensions={"code": "BUSINESS_NOT_FOUND"},
             )
-        if not restaurant_obj.is_available:
+        if not restaurant_is_open(restaurant_obj):
             raise GraphQLError(
-                "This restaurant is not accepting orders.",
+                "This restaurant is closed or not accepting orders.",
                 extensions={"code": "RESTAURANT_UNAVAILABLE"},
             )
 
@@ -1055,7 +1147,7 @@ class PlaceOrder(graphene.Mutation):
                 )
             unit_price = variation.price
             deal = ProductDeal.objects.filter(
-                variation=variation, is_active=True
+                ProductDeal.live_filter(), variation=variation
             ).first()
             if deal:
                 if deal.discount_type == ProductDeal.DiscountType.PERCENTAGE:
@@ -1064,6 +1156,7 @@ class PlaceOrder(graphene.Mutation):
                     unit_price = max(
                         Decimal("0"), unit_price - deal.discount_value
                     )
+            unit_price = unit_price.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
             line_total = unit_price * quantity
             subtotal += line_total
             items.append(
@@ -1092,13 +1185,9 @@ class PlaceOrder(graphene.Mutation):
             )
         try:
             tax_rate = Decimal(str(restaurant_obj.tax))
-            configured_rate = business.delivery_settings.get("deliveryRate")
-            if configured_rate is None:
-                configuration = StoreConfiguration.objects.filter(pk=1).first()
-                configured_rate = (
-                    configuration.delivery_rate if configuration else Decimal("0")
-                )
-            server_delivery_amount = Decimal(str(configured_rate))
+            server_delivery_amount = (
+                Decimal("0") if requested_vehicle else delivery_rate(business)
+            )
         except (InvalidOperation, TypeError, ValueError) as error:
             raise GraphQLError(
                 "The restaurant delivery settings are invalid.",
@@ -1118,17 +1207,39 @@ class PlaceOrder(graphene.Mutation):
         tax_amount = (subtotal * tax_rate / Decimal("100")).quantize(
             Decimal("0.01"), rounding=ROUND_HALF_UP
         )
+        rider_rate = None
+        if requested_vehicle:
+            configuration, _created = StoreConfiguration.objects.select_for_update().get_or_create(pk=1)
+            rider_rate = getattr(configuration, f"{requested_vehicle}_rider_rate")
+            if rider_rate != quoted_rider_rate:
+                raise GraphQLError(
+                    "La tarifa de entrega cambió. Revisa las tarifas y selecciona de nuevo el vehículo.",
+                    extensions={"code": "RIDER_RATE_CHANGED"},
+                )
+            server_delivery_amount = rider_rate
+        quoted_delivery_amount = delivery_amount
         delivery_amount = (
             Decimal("0")
             if is_picked_up or restaurant_obj.free_delivery
             else server_delivery_amount
         )
+        if requested_vehicle and quoted_delivery_amount != delivery_amount:
+            raise GraphQLError(
+                "El costo de entrega cambió. Revisa el pedido y selecciona de nuevo el vehículo.",
+                extensions={"code": "DELIVERY_PRICE_CHANGED"},
+            )
         if not is_picked_up and (
             not Decimal("-90") <= latitude <= Decimal("90")
             or not Decimal("-180") <= longitude <= Decimal("180")
         ):
             raise GraphQLError(
                 "A valid delivery address is required.",
+                extensions={"code": "BAD_USER_INPUT"},
+            )
+        total_amount = subtotal + delivery_amount + tip_amount + tax_amount
+        if total_amount > Decimal("99999999.99"):
+            raise GraphQLError(
+                "El total del pedido supera el límite permitido.",
                 extensions={"code": "BAD_USER_INPUT"},
             )
         order = MultiVendorOrder.objects.create(
@@ -1142,8 +1253,10 @@ class PlaceOrder(graphene.Mutation):
             exchange_rate_to_usd=ExchangeRate.objects.filter(pk=1)
             .values_list("sell_rate", flat=True)
             .first(),
-            order_amount=subtotal + delivery_amount + tip_amount + tax_amount,
+            order_amount=total_amount,
             delivery_charges=delivery_amount,
+            requested_vehicle=requested_vehicle or "",
+            rider_rate=rider_rate,
             tipping=tip_amount,
             taxation_amount=tax_amount,
             is_picked_up=is_picked_up,
@@ -1184,6 +1297,8 @@ class PlaceOrder(graphene.Mutation):
             "order_amount": float(order.order_amount),
             "paid_amount": 0,
             "delivery_charges": float(order.delivery_charges),
+            "requested_vehicle": order.requested_vehicle or None,
+            "rider_rate": order.rider_rate,
             "order_date": order.order_date.isoformat(),
             "expected_time": expected_time.isoformat(),
             "tipping": float(tip_amount),
@@ -1453,6 +1568,11 @@ class RiderLogin(graphene.Mutation):
     @staticmethod
     def mutate(_root, _info, username=None, password=None, **_kwargs):
         account = _authenticate(username, password, DemoAccount.Role.RIDER)
+        if not hasattr(account, "rider_profile"):
+            raise GraphQLError(
+                "La cuenta no tiene un perfil de repartidor. Contacta al administrador.",
+                extensions={"code": "RIDER_PROFILE_MISSING"},
+            )
         token, _, _, _ = _tokens(account)
         return {"token": token, "user_id": str(account.pk)}
 
@@ -1512,12 +1632,192 @@ class MetricsGeneral(graphene.Mutation):
         }
 
 
+class SaveRiderRates(graphene.Mutation):
+    class Arguments:
+        bicycle = graphene.Decimal(required=True)
+        motorbike = graphene.Decimal(required=True)
+        car = graphene.Decimal(required=True)
+
+    Output = RiderRatesType
+
+    @staticmethod
+    def mutate(_root, info, bicycle, motorbike, car):
+        _require_admin(info)
+        rates = {"bicycle": bicycle, "motorbike": motorbike, "car": car}
+        for value in rates.values():
+            if (
+                not value.is_finite()
+                or value < 0
+                or value > Decimal("99999999.99")
+                or value.as_tuple().exponent < -2
+            ):
+                raise GraphQLError(
+                    "Las tarifas deben ser montos válidos no negativos con hasta dos decimales.",
+                    extensions={"code": "BAD_USER_INPUT"},
+                )
+        with transaction.atomic():
+            configuration, _created = StoreConfiguration.objects.select_for_update().get_or_create(pk=1)
+            configuration.bicycle_rider_rate = bicycle
+            configuration.motorbike_rider_rate = motorbike
+            configuration.car_rider_rate = car
+            configuration.save(update_fields=["bicycle_rider_rate", "motorbike_rider_rate", "car_rider_rate"])
+        return _rider_rates_payload(configuration)
+
+
+class BannerInput(graphene.InputObjectType):
+    id = graphene.ID(name="_id")
+    title = graphene.String(required=True)
+    description = graphene.String()
+    file = graphene.String()
+    action = graphene.String()
+    screen = graphene.String()
+
+
+class CreateBanner(graphene.Mutation):
+    class Arguments:
+        banner_input = BannerInput(required=True, name="bannerInput")
+
+    Output = BannerType
+
+    @staticmethod
+    def mutate(_root, info, banner_input):
+        return _save_admin_banner(info, banner_input)
+
+
+class EditBanner(graphene.Mutation):
+    class Arguments:
+        banner_input = BannerInput(required=True, name="bannerInput")
+
+    Output = CreateBanner.Output
+
+    @staticmethod
+    def mutate(_root, info, banner_input):
+        return _save_admin_banner(info, banner_input, edit=True)
+
+
+class ZoneInput(graphene.InputObjectType):
+    id = graphene.ID(name="_id")
+    title = graphene.String(required=True)
+    description = graphene.String()
+    coordinates = GenericScalar(required=True)
+
+
+def _save_admin_zone(info, zone, edit=False):
+    _require_admin(info)
+    title = zone.title.strip()
+    description = (zone.get("description") or "").strip()
+    coordinates = zone.coordinates
+    valid_ring = (
+        isinstance(coordinates, list)
+        and len(coordinates) == 1
+        and isinstance(coordinates[0], list)
+        and 2 <= len(coordinates[0]) <= 501
+    )
+    if valid_ring:
+        ring = coordinates[0]
+        valid_ring = all(
+            isinstance(point, list)
+            and len(point) == 2
+            and all(
+                not isinstance(value, bool)
+                and (isinstance(value, int) or (isinstance(value, float) and isfinite(value)))
+                for value in point
+            )
+            and -180 <= point[0] <= 180
+            and -90 <= point[1] <= 90
+            for point in ring
+        ) and ring[0] == ring[-1] and (len(ring) == 2 or len(ring) >= 4)
+    if not title or len(title) > 35 or len(description) > 100 or not valid_ring:
+        raise GraphQLError("Introduce un nombre y coordenadas de zona válidos.", extensions={"code": "BAD_USER_INPUT"})
+
+    item = None
+    if edit:
+        zone_id = str(zone.get("id") or "")
+        if zone_id.isdigit():
+            item = DeliveryZone.objects.filter(pk=int(zone_id)).first()
+        if item is None:
+            raise GraphQLError("Zona no encontrada.", extensions={"code": "BAD_USER_INPUT"})
+    else:
+        item = DeliveryZone()
+    item.title = title
+    item.description = description
+    item.location = {"coordinates": coordinates}
+    item.save()
+    return item
+
+
+class CreateZone(graphene.Mutation):
+    class Arguments:
+        zone = ZoneInput(required=True)
+
+    Output = DeliveryZoneType
+
+    @staticmethod
+    def mutate(_root, info, zone):
+        return _save_admin_zone(info, zone)
+
+
+class EditZone(graphene.Mutation):
+    class Arguments:
+        zone = ZoneInput(required=True)
+
+    Output = DeliveryZoneType
+
+    @staticmethod
+    def mutate(_root, info, zone):
+        return _save_admin_zone(info, zone, edit=True)
+
+
+def _save_admin_banner(info, banner_input, edit=False):
+    from catalog.models import Banner
+    from catalog.visual_editor_views import _save
+
+    _require_admin(info)
+    item = None
+    if edit:
+        item = Banner.objects.filter(
+            pk=banner_input.get("id"), storefront=Banner.Storefront.MULTI
+        ).first()
+        if item is None:
+            raise GraphQLError("Banner no encontrado.")
+    data = {
+        "title": banner_input.title,
+        "description": banner_input.get("description") or "",
+        "image": banner_input.get("file") or "",
+        "action": banner_input.get("action") or "",
+        "screen": banner_input.get("screen") or "",
+        "isActive": item.is_active if item else True,
+        "shopType": item.shop_type if item else "",
+        "slug": item.slug if item else "",
+    }
+    if data["action"] == "Navigate Specific Restaurant" and data["screen"]:
+        if not data["screen"].isdigit():
+            raise GraphQLError("El negocio seleccionado no es válido.")
+        restaurant = Restaurant.objects.filter(
+            Q(business_profile__isnull=True) | Q(business_profile__mode=BusinessProfile.Mode.MULTI),
+            pk=int(data["screen"]),
+        ).first()
+        if restaurant is None:
+            raise GraphQLError("El negocio seleccionado no está disponible.")
+        data["slug"], data["shopType"] = restaurant.slug, restaurant.shop_type
+    elif not item or item.action != data["action"] or item.screen != data["screen"]:
+        data["slug"], data["shopType"] = "", ""
+    try:
+        return _save("banners", data, item)
+    except ValueError as error:
+        raise GraphQLError(str(error)) from error
+
+
 class Mutation(graphene.ObjectType):
+    submit_driver_application = SubmitDriverApplication.Field()
+    review_driver_application = ReviewDriverApplication.Field()
     owner_login = OwnerLogin.Field()
     login = CustomerLogin.Field()
     create_user = CreateUser.Field()
     restaurant_login = RestaurantLogin.Field()
     rider_login = RiderLogin.Field()
+    update_rider_location = UpdateRiderLocation.Field()
+    toggle_availablity = ToggleRiderAvailability.Field()
     email_exist = EmailExist.Field()
     phone_exist = PhoneExist.Field()
     metrics_general = MetricsGeneral.Field()
@@ -1531,6 +1831,32 @@ class Mutation(graphene.ObjectType):
     clear_cart = ClearSingleVendorCart.Field()
     toggle_favorite_food_single_vendor = ToggleFavoriteFoodSingleVendor.Field()
     place_order = PlaceOrder.Field()
+    save_rider_rates = SaveRiderRates.Field()
+    create_banner = CreateBanner.Field()
+    edit_banner = EditBanner.Field()
+    create_zone = CreateZone.Field()
+    edit_zone = EditZone.Field()
+    request_taxi = RequestTaxi.Field()
+    cancel_taxi_trip = CancelTaxiTrip.Field()
+    customer_respond_taxi_cancellation = CustomerRespondTaxiCancellation.Field()
+    driver_respond_taxi_cancellation = DriverRespondTaxiCancellation.Field()
+    taxi_respond_offer = TaxiRespondOffer.Field()
+    taxi_mark_picked_up = TaxiMarkPickedUp.Field()
+    taxi_mark_arrived = TaxiMarkArrived.Field()
+    taxi_complete_trip = TaxiCompleteTrip.Field()
+    taxi_release_trip = TaxiReleaseTrip.Field()
+    taxi_set_seats = TaxiSetSeats.Field()
+    taxi_update_preferences = TaxiUpdatePreferences.Field()
+    save_taxi_configuration = SaveTaxiConfiguration.Field()
+    save_taxi_base_center = SaveTaxiBaseCenter.Field()
+    save_taxi_road_segment = SaveTaxiRoadSegment.Field()
+    delete_taxi_road_segment = DeleteTaxiRoadSegment.Field()
+    save_taxi_place = SaveTaxiPlace.Field()
+    delete_taxi_place = DeleteTaxiPlace.Field()
+    save_taxi_fare = SaveTaxiFare.Field()
+    delete_taxi_fare = DeleteTaxiFare.Field()
+    save_taxi_driver = SaveTaxiDriver.Field()
+    save_taxi_vehicle_type = SaveTaxiVehicleType.Field()
 
 
 schema = graphene.Schema(query=Query, mutation=Mutation)

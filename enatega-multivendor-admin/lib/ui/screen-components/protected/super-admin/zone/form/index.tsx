@@ -5,11 +5,7 @@ import { Form, Formik, FormikHelpers } from 'formik';
 import { Sidebar } from 'primereact/sidebar';
 
 // Interface and Types
-import {
-  IQueryResult,
-  IZoneAddFormComponentProps,
-} from '@/lib/utils/interfaces';
-import { IRiderZonesResponse } from '@/lib/utils/interfaces';
+import { IZoneAddFormComponentProps } from '@/lib/utils/interfaces';
 
 // Components
 import CustomButton from '@/lib/ui/useable-components/button';
@@ -23,8 +19,7 @@ import { ZoneSchema } from '@/lib/utils/schema';
 import useToast from '@/lib/hooks/useToast';
 
 //GraphQL
-import { CREATE_ZONE, EDIT_ZONE, GET_ZONES } from '@/lib/api/graphql';
-import { useQueryGQL } from '@/lib/hooks/useQueryQL';
+import { CREATE_ZONE, EDIT_ZONE } from '@/lib/api/graphql';
 import { ApolloError, useMutation } from '@apollo/client';
 import { IZoneForm } from '@/lib/utils/interfaces/forms/zone.form.interface';
 import CustomTextAreaField from '@/lib/ui/useable-components/custom-text-area-field';
@@ -57,11 +52,6 @@ export default function ZoneAddForm({
   // Context
   const { isLoaded } = useContext(GoogleMapsContext);
 
-  // Query
-  const { data } = useQueryGQL(GET_ZONES, {
-    fetchPolicy: 'cache-and-network',
-  }) as IQueryResult<IRiderZonesResponse | undefined, undefined>;
-
   // Mutation
   const [createZone, { loading: mutationLoading }] = useMutation(
     zone ? EDIT_ZONE : CREATE_ZONE,
@@ -76,52 +66,44 @@ export default function ZoneAddForm({
     values: IZoneForm,
     { resetForm }: FormikHelpers<IZoneForm>
   ) => {
-    if (values.coordinates[0].length < 2) {
+    if (!Array.isArray(values.coordinates?.[0]) || values.coordinates[0].length < 2) {
       return showToast({
         type: 'error',
         title: 'Zone not selected',
         message: 'Please provide a valid zone',
       });
     }
-    if (data) {
-      createZone({
-        variables: {
-          zone: {
-            _id: zone ? zone._id : '',
-            title: values.title,
-            description: values.description,
-            coordinates:
-              Array.isArray(values.coordinates) &&
-              Array.isArray(values.coordinates[0]) &&
-              Array.isArray(values.coordinates[0][0]) &&
-              values.coordinates[0][0].length > 1
-                ? values.coordinates
-                : [[[0, 0]]],
-          },
+    createZone({
+      variables: {
+        zone: {
+          _id: zone ? zone._id : '',
+          title: values.title,
+          description: values.description,
+          coordinates: values.coordinates,
         },
-        onCompleted: () => {
-          showToast({
-            type: 'success',
-            title: `${zone ? t('New') : t('Edit')} ${t('Zone')}`,
-            message: `${t('Zone has been')} ${zone ? t('updated') : t('added')} ${t('successfully')}`,
-          });
-          resetForm();
-          onHide();
-        },
-        onError: ({ graphQLErrors, networkError }: ApolloError) => {
-          const message =
-            graphQLErrors[0]?.message ??
-            networkError?.message ??
-            t('Something went wrong, Please try again');
+      },
+      onCompleted: () => {
+        showToast({
+          type: 'success',
+          title: `${zone ? t('Edit') : t('New')} ${t('Zone')}`,
+          message: `${t('Zone has been')} ${zone ? t('updated') : t('added')} ${t('successfully')}`,
+        });
+        resetForm();
+        onHide();
+      },
+      onError: ({ graphQLErrors, networkError }: ApolloError) => {
+        const message =
+          graphQLErrors[0]?.message ??
+          networkError?.message ??
+          t('Something went wrong, Please try again');
 
-          showToast({
-            type: 'error',
-            title: `${zone ? t('New') : t('Edit')} ${t('Zone')}`,
-            message,
-          });
-        },
-      });
-    }
+        showToast({
+          type: 'error',
+          title: `${zone ? t('Edit') : t('New')} ${t('Zone')}`,
+          message,
+        });
+      },
+    });
   };
 
 

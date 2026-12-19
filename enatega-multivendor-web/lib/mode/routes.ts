@@ -5,6 +5,7 @@ const MULTI_ONLY = [
   /^\/store/,
   /^\/mapview/,
   /^\/restaurantInfo/,
+  /^\/taxi/,
 ];
 const SINGLE_ONLY = [
   /^\/deals/,

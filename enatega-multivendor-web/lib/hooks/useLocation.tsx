@@ -1,12 +1,13 @@
 "use client";
 
 import { useCallback } from "react";
+import { useLocale } from "next-intl";
 
 // Interfaces
 import { ILocation } from "@/lib/utils/interfaces";
 
 // Hooks
-import { reverseGeocode } from "../api/google-maps";
+import { reverseGeocode } from "../api/maps";
 import { useAppMode } from "@/lib/mode";
 
 type LocationCallback = (error: string | null, location?: ILocation) => void;
@@ -15,6 +16,7 @@ export default function useLocation() {
   // Toast Context
 
   const { mode } = useAppMode();
+  const locale = useLocale();
 
   const latLngToGeoString = useCallback(
     async ({
@@ -28,10 +30,11 @@ export default function useLocation() {
         mode,
         latitude,
         longitude,
+        language: locale,
       });
       return location.formattedAddress || "";
     },
-    [mode],
+    [locale, mode],
   );
 
   const getCurrentLocation = useCallback(
@@ -44,14 +47,21 @@ export default function useLocation() {
               mode,
               latitude,
               longitude,
+              language: locale,
             });
+
+            if (location.status !== "OK" || !location.formattedAddress) {
+              throw new Error(
+                location.errorMessage || "No address found for these coordinates.",
+              );
+            }
 
             callback &&
               callback(null, {
                 label: "Home",
                 latitude,
                 longitude,
-                deliveryAddress: location.formattedAddress || "",
+                deliveryAddress: location.formattedAddress,
               });
           } catch (error) {
             callback &&
@@ -68,7 +78,7 @@ export default function useLocation() {
         },
       );
     },
-    [mode],
+    [locale, mode],
   );
 
   return {

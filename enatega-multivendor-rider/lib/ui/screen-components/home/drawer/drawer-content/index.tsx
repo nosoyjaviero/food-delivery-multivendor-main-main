@@ -4,10 +4,11 @@ import {
   DrawerContentScrollView,
 } from "@react-navigation/drawer";
 import { useContext } from "react";
-import { Alert, Linking, Text, TouchableOpacity, View } from "react-native";
+import { Linking, Text, TouchableOpacity, View } from "react-native";
 
 // Context
 import { AuthContext } from "@/lib/context/global/auth.context";
+import { confirmAction } from "@/lib/utils/confirm";
 
 // Drawer
 import CustomDrawerHeader from "@/lib/ui/screen-components/home/drawer/drawer-header";
@@ -36,27 +37,15 @@ export default function CustomDrawerContent(
   const { t } = useTranslation();
   const { logout } = useContext(AuthContext);
 
-  const handleLogoutConfirmation = () => {
-    Alert.alert(
-      t("Logout"),
-      t(
-        "Are you sure you want to logout?",
-        "Are you sure you want to logout?"
-      ),
-      [
-        {
-          text: t("Cancel", "Cancel"),
-          style: "cancel",
-        },
-        {
-          text: t("Logout"),
-          style: "destructive",
-          onPress: () => {
-            if (logout) logout();
-          },
-        },
-      ]
-    );
+  const handleLogoutConfirmation = async () => {
+    const confirmed = await confirmAction({
+      title: t("Logout"),
+      message: t("Are you sure you want to logout?"),
+      confirmText: t("Logout"),
+      cancelText: t("Cancel"),
+      destructive: true,
+    });
+    if (confirmed && logout) await logout();
   };
 
   return (

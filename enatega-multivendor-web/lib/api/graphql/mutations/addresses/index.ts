@@ -22,6 +22,14 @@ export const CREATE_ADDRESS = gql`
   mutation CreateAddress($addressInput: AddressInput!) {
     createAddress(addressInput: $addressInput) {
       _id
+      savedAddress {
+        _id
+        label
+        deliveryAddress
+        details
+        selected
+        location { coordinates }
+      }
       addresses {
         _id
         label
@@ -40,6 +48,14 @@ export const EDIT_ADDRESS = gql`
   mutation EditAddress($addressInput: AddressInput!) {
     editAddress(addressInput: $addressInput) {
       _id
+      savedAddress {
+        _id
+        label
+        deliveryAddress
+        details
+        selected
+        location { coordinates }
+      }
       addresses {
         _id
         label

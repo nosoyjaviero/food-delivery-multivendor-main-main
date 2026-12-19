@@ -185,8 +185,8 @@ export const GET_USERS_PAST_ORDERS = gql`
 `;
 
 export const GET_USERS_ACTIVE_ORDERS = gql`
-  query GetUsersActiveOrders($page: Int!, $limit: Int!, $offset: Int!) {
-    getUsersActiveOrders(page: $page, limit: $limit, offset: $offset) {
+  query GetUsersActiveOrders($page: Int!, $limit: Int!) {
+    getUsersActiveOrders(page: $page, limit: $limit) {
       _id
       orderId
       restaurant {

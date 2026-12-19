@@ -13,6 +13,7 @@ import AppConfigAddForm from '../../add-form/app-config';
 import VerificationAddForm from '../../add-form/verification';
 import CurrencyAddForm from '../../add-form/currency';
 import AppVersionAddForm from '../../add-form/app-versions';
+import RiderRatesForm from '../../add-form/rider-rates';
 
 const ConfigMain = () => {
   return (
@@ -22,6 +23,7 @@ const ConfigMain = () => {
       <PayPalAddForm />
       <CurrencyAddForm />
       <DeliveryRateAddForm />
+      <RiderRatesForm />
       <TwilioAddForm />
       <SentryAddForm />
       <CloudinaryAddForm />

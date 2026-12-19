@@ -1,9 +1,11 @@
 import { useLocationContext } from "@/lib/context/global/location.context";
+import { AuthContext } from "@/lib/context/global/auth.context";
 import { useApptheme } from "@/lib/context/global/theme.context";
 import { ILocationPermissionComponentProps } from "@/lib/utils/interfaces";
 import * as Location from "expo-location";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useContext, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { usePathname } from "expo-router";
 import {
   Alert,
   AppState,
@@ -20,6 +22,8 @@ export default function LocationPermissionComponent({
 }: ILocationPermissionComponentProps) {
   // Hooks
   const { appTheme } = useApptheme();
+  const { token } = useContext(AuthContext);
+  const pathname = usePathname();
   const { t } = useTranslation();
   const {
     setLocationPermission,
@@ -134,7 +138,7 @@ export default function LocationPermissionComponent({
       {children}
 
       <Modal
-        isVisible={isModalVisible}
+        isVisible={isModalVisible && Boolean(token) && pathname !== "/registration"}
         coverScreen={false}
         backdropOpacity={0.5}
       >
@@ -181,6 +185,13 @@ export default function LocationPermissionComponent({
                   Continue
                 </Text>
               )}
+            </TouchableOpacity>
+            <TouchableOpacity
+              accessibilityRole="button"
+              onPress={() => setIsModalVisible(false)}
+              className="mt-3 p-2"
+            >
+              <Text style={{ color: appTheme.fontSecondColor }}>{t("Not now")}</Text>
             </TouchableOpacity>
           </View>
         </View>

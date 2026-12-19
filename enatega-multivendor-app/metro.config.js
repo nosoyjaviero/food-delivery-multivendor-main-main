@@ -2,7 +2,7 @@ const path = require('path')
 const { getDefaultConfig } = require('@expo/metro-config')
 const defaultConfig = getDefaultConfig(__dirname)
 defaultConfig.resolver.sourceExts.push('cjs')
-defaultConfig.useWatchman = false
+// defaultConfig.useWatchman = false
 defaultConfig.resolver.resolveRequest = (context, moduleName, platform) => {
   if (
     platform === 'web' &&

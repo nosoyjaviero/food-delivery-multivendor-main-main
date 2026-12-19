@@ -3,6 +3,13 @@ import createNextIntlPlugin from 'next-intl/plugin';
 const withNextIntl = createNextIntlPlugin();
 /** @type {import('next').NextConfig} */
 const nextConfig = {
+  experimental: {
+    outputFileTracingIncludes: {
+      '/api/maplibre-worker': [
+        './node_modules/maplibre-gl/dist/maplibre-gl-worker.mjs',
+      ],
+    },
+  },
   images: {
     dangerouslyAllowSVG: false,
     remotePatterns: [

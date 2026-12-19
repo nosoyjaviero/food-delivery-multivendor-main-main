@@ -19,6 +19,8 @@ import { RatingModal } from "@/lib/ui/screen-components/protected/profile";
 import ReactConfetti from "react-confetti";
 import ChatRider from "@/lib/ui/screen-components/protected/order-tracking/components/ChatRider";
 import { isLiveDeliveryTrackingStatus } from "@/lib/ui/screen-components/protected/order-tracking/services/tracking-status";
+import { useLocale } from "next-intl";
+import Link from "next/link";
 
 interface IOrderTrackingScreenProps {
   orderId: string;
@@ -31,11 +33,14 @@ export default function OrderTrackingScreen({
   const [showRatingModal, setShowRatingModal] = useState<boolean>(false);
   const [showConfetti, setShowConfetti] = useState(false);
   const [showChat, setShowChat] = useState(false);
+  const isSpanish = useLocale().startsWith("es");
 
   //Queries and Mutations
   const {
     orderTrackingDetails,
     isOrderTrackingDetailsLoading,
+    orderTrackingDetailsError,
+    refetchOrderDetails,
     subscriptionData,
     trackingData,
   } = useTracking({ orderId: orderId });
@@ -274,10 +279,45 @@ export default function OrderTrackingScreen({
               <div className="flex justify-center md:justify-start">
                 {isOrderTrackingDetailsLoading ? (
                   <TrackingOrderDetailsDummy />
+                ) : !mergedOrderDetails ? (
+                  <div role="alert" className="mt-8 rounded-lg border p-4">
+                    <p>
+                      {orderTrackingDetailsError
+                        ? isSpanish
+                          ? "No se pudo cargar el pedido. Comprueba tu conexión y que hayas iniciado sesión."
+                          : "Could not load the order. Check your connection and sign-in."
+                        : isSpanish
+                          ? "No encontramos este pedido en tu cuenta."
+                          : "This order was not found in your account."}
+                    </p>
+                    <button
+                      type="button"
+                      className="mr-4 mt-3 underline"
+                      onClick={() => {
+                        void refetchOrderDetails().catch((error: unknown) =>
+                          console.error("Could not reload order details:", error),
+                        );
+                      }}
+                    >
+                      {isSpanish ? "Reintentar" : "Retry"}
+                    </button>
+                    <Link href="/profile/order-history" className="underline">
+                      {isSpanish ? "Ver mis pedidos" : "View my orders"}
+                    </Link>
+                  </div>
                 ) : (
-                  <TrackingOrderDetails
-                    orderTrackingDetails={mergedOrderDetails}
-                  />
+                  <div className="w-full">
+                    {orderTrackingDetailsError && (
+                      <p role="alert" className="mt-4 text-amber-700">
+                        {isSpanish
+                          ? "No se pudieron actualizar los detalles. Mostramos la última información disponible."
+                          : "Could not refresh the order. Showing the last available information."}
+                      </p>
+                    )}
+                    <TrackingOrderDetails
+                      orderTrackingDetails={mergedOrderDetails}
+                    />
+                  </div>
                 )}
               </div>
             </PaddingContainer>

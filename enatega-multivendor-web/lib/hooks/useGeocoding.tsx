@@ -1,4 +1,6 @@
-import { reverseGeocode } from "../api/google-maps";
+import { useCallback } from "react";
+import { useLocale } from "next-intl";
+import { reverseGeocode } from "../api/maps";
 import { useAppMode } from "@/lib/mode";
 
 interface GeocodingResult {
@@ -8,31 +10,28 @@ interface GeocodingResult {
 
 const useGeocoding = () => {
   const { mode } = useAppMode();
+  const locale = useLocale();
 
-  const getAddress = async (
-    latitude: number,
-    longitude: number,
-  ): Promise<GeocodingResult> => {
-    try {
+  const getAddress = useCallback(
+    async (latitude: number, longitude: number): Promise<GeocodingResult> => {
       const data = await reverseGeocode({
         mode,
         latitude,
         longitude,
+        language: locale,
       });
 
-      if (data.status === "OK" && data.formattedAddress) {
-        return {
-          formattedAddress: data.formattedAddress,
-          city: data.city,
-        };
-      } else {
-        throw new Error("No address found for the given coordinates.");
+      if (data.status !== "OK" || !data.formattedAddress) {
+        throw new Error(data.errorMessage || "No address found for these coordinates.");
       }
-    } catch (error: any) {
-      console.error("Error fetching address:", error.message);
-      throw error;
-    }
-  };
+
+      return {
+        formattedAddress: data.formattedAddress,
+        city: data.city,
+      };
+    },
+    [locale, mode],
+  );
 
   return { getAddress };
 };

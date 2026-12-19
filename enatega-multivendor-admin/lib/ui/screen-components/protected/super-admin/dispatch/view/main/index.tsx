@@ -29,8 +29,6 @@ export default function DispatchMain() {
   const [page, setPage] = useState(1);
   const [rowsPerPage, setRowsPerPage] = useState(10);
   const [search, setSearch] = useState('');
-  const hasDataRef = useRef(false);
-  const [lastValidOrders, setLastValidOrders] = useState<IActiveOrders[]>([]);
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [selectedOrder, setSelectedOrder] = useState<IExtendedOrder | null>(
     null
@@ -46,7 +44,7 @@ export default function DispatchMain() {
   // Queries
   const [
     fetchActiveOrders,
-    { data: active_orders_data, loading: active_orders_loading, refetch },
+    { data: active_orders_data, loading: active_orders_loading, error: activeOrdersError, refetch },
   ] = useLazyQuery<
     IGetActiveOrders | undefined,
     {
@@ -66,17 +64,7 @@ export default function DispatchMain() {
     },
     fetchPolicy: 'network-only',
   });
-  const showLoading =
-    !hasDataRef.current && active_orders_loading;
-
-  useEffect(() => {
-    const orders = active_orders_data?.getActiveOrders?.orders;
-
-    if (orders?.length) {
-      hasDataRef.current = true;
-      setLastValidOrders(orders);
-    }
-  }, [active_orders_data]);
+  const showLoading = active_orders_loading && !active_orders_data?.getActiveOrders;
 
   // 🔥 SUBSCRIPTION (will attempt to use, but has fallback)
   const { data: subscriptionData } = useSubscription(
@@ -157,13 +145,15 @@ export default function DispatchMain() {
     setIsModalOpen(true);
   };
 
-  const activeOrders =
-    showLoading
-      ? []
-      : active_orders_data?.getActiveOrders.orders ?? lastValidOrders;
+  const activeOrders = active_orders_data?.getActiveOrders?.orders ?? [];
 
   return (
     <div className="p-3">
+      {activeOrdersError && (
+        <p role="alert" className="mb-3 text-red-600">
+          {activeOrdersError.message}
+        </p>
+      )}
       <DispatchTableHeader
         globalFilterValue={globalFilterValue}
         onGlobalFilterChange={(e) => setGlobalFilterValue(e.target.value)}
@@ -180,7 +170,7 @@ export default function DispatchMain() {
         selectedData={selectedData}
         setSelectedData={(e) => setSelectedData(e as IActiveOrders[])}
         rowsPerPage={rowsPerPage}
-        totalRecords={active_orders_data?.getActiveOrders.totalCount}
+        totalRecords={active_orders_data?.getActiveOrders?.totalCount}
         handleRowClick={handleRowClick}
         moduleName="SuperAdmin-Dispatch"
         onPageChange={(nextPage, rowNumber) => {

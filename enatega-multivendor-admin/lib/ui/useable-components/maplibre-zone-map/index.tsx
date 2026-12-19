@@ -15,6 +15,7 @@ interface MapLibreZoneMapProps {
   zoom?: number;
   height?: string;
   path?: ZoneMapPoint[];
+  linePath?: ZoneMapPoint[];
   zones?: ZoneMapPoint[][];
   marker?: ZoneMapPoint | null;
   zoneType?: string;
@@ -24,6 +25,7 @@ interface MapLibreZoneMapProps {
   onMarkerChange?: (point: ZoneMapPoint) => void;
   onMarkerClear?: () => void;
   onPathChange?: (path: ZoneMapPoint[]) => void;
+  onLinePathChange?: (path: ZoneMapPoint[]) => void;
 }
 
 const LIGHT_STYLE = "https://tiles.openfreemap.org/styles/liberty";
@@ -39,7 +41,7 @@ const makePolygonFeatureCollection = (paths: ZoneMapPoint[][]) => ({
       geometry: {
         type: "Polygon" as const,
         coordinates: [
-          path.map((point) => [point.lng, point.lat]),
+          [...path, path[0]].map((point) => [point.lng, point.lat]),
         ],
       },
     })),
@@ -110,6 +112,7 @@ export default function MapLibreZoneMap({
   zoom = 14,
   height = "600px",
   path = [],
+  linePath = [],
   zones = [],
   marker = null,
   zoneType = "polygon",
@@ -119,6 +122,7 @@ export default function MapLibreZoneMap({
   onMarkerChange,
   onMarkerClear,
   onPathChange,
+  onLinePathChange,
 }: MapLibreZoneMapProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<maplibregl.Map | null>(null);
@@ -146,6 +150,7 @@ export default function MapLibreZoneMap({
 
   useEffect(() => {
     if (!containerRef.current) return undefined;
+    maplibregl.setWorkerUrl(new URL("/api/maplibre-worker", window.location.origin).href);
     const initial = stateRef.current;
     const map = new maplibregl.Map({
       container: containerRef.current,
@@ -166,7 +171,10 @@ export default function MapLibreZoneMap({
       "bottom-right",
     );
 
-    map.on("load", () => setMapReady(true));
+    map.on("load", () => {
+      setMapError(false);
+      setMapReady(true);
+    });
     map.on("error", () => setMapError(true));
     map.on("click", (event) => {
       stateRef.current.onMapClick?.({
@@ -216,6 +224,30 @@ export default function MapLibreZoneMap({
       0.25,
       "#111827",
     );
+    const lineData = {
+      type: "FeatureCollection" as const,
+      features: linePath.length < 2 ? [] : [{
+        type: "Feature" as const,
+        properties: {},
+        geometry: {
+          type: "LineString" as const,
+          coordinates: linePath.map((point) => [point.lng, point.lat]),
+        },
+      }],
+    };
+    const lineSource = map.getSource("taxi-road-line");
+    if (lineSource instanceof maplibregl.GeoJSONSource) {
+      lineSource.setData(lineData);
+    } else {
+      map.addSource("taxi-road-line", { type: "geojson", data: lineData });
+      map.addLayer({
+        id: "taxi-road-line-layer",
+        type: "line",
+        source: "taxi-road-line",
+        layout: { "line-join": "round", "line-cap": "round" },
+        paint: { "line-color": "#dc2626", "line-width": 4 },
+      });
+    }
 
     vertexMarkersRef.current.forEach((pointMarker) => pointMarker.remove());
     vertexMarkersRef.current = [];
@@ -239,6 +271,29 @@ export default function MapLibreZoneMap({
           const nextPath = [...path];
           nextPath[index] = { lat: position.lat, lng: position.lng };
           onPathChange(nextPath);
+        });
+        pointMarker.addTo(map);
+        vertexMarkersRef.current.push(pointMarker);
+      });
+    }
+    if (editEnabled && onLinePathChange) {
+      linePath.forEach((point, index) => {
+        const element = document.createElement("div");
+        Object.assign(element.style, {
+          width: "14px",
+          height: "14px",
+          borderRadius: "50%",
+          background: index === 0 ? "#16a34a" : "#dc2626",
+          border: "2px solid white",
+          cursor: "move",
+        });
+        const pointMarker = new maplibregl.Marker({ element, draggable: true })
+          .setLngLat([point.lng, point.lat]);
+        pointMarker.on("dragend", () => {
+          const position = pointMarker.getLngLat();
+          const nextPath = [...linePath];
+          nextPath[index] = { lat: position.lat, lng: position.lng };
+          onLinePathChange(nextPath);
         });
         pointMarker.addTo(map);
         vertexMarkersRef.current.push(pointMarker);
@@ -288,6 +343,8 @@ export default function MapLibreZoneMap({
     editEnabled,
     mapReady,
     marker,
+    linePath,
+    onLinePathChange,
     onPathChange,
     path,
     radiusMeters,

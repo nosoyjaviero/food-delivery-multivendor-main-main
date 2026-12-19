@@ -247,6 +247,7 @@ const MapView = React.forwardRef<MapViewRef, MapViewProps>((props, ref) => {
 });
 
 MapView.displayName = "PlatformMapView";
+export default MapView;
 
 interface MarkerProps {
   coordinate: AnimatedLatLng;

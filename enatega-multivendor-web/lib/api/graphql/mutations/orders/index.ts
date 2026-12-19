@@ -12,6 +12,8 @@ export const PLACE_ORDER = gql`
     $orderDate: String!
     $isPickedUp: Boolean!
     $deliveryCharges: Float!
+    $requestedVehicle: String
+    $quotedRiderRate: Decimal
     $instructions: String
   ) {
     placeOrder(
@@ -25,6 +27,8 @@ export const PLACE_ORDER = gql`
       orderDate: $orderDate
       isPickedUp: $isPickedUp
       deliveryCharges: $deliveryCharges
+      requestedVehicle: $requestedVehicle
+      quotedRiderRate: $quotedRiderRate
       instructions: $instructions
     ) {
       _id
@@ -79,9 +83,6 @@ export const PLACE_ORDER = gql`
       rider {
         _id
         name
-      }
-      review {
-        _id
       }
       paymentMethod
       paidAmount

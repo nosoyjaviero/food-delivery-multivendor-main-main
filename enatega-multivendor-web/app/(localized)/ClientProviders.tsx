@@ -17,6 +17,7 @@ import NotificationInitializer from "../NotificationInitialzer";
 import FirebaseForegroundHandler from "@/lib/config/FirebaseForegroundHandler";
 import { AppModeProvider, useAppMode } from "@/lib/mode";
 import ModeRouteGuard from "@/lib/mode/ModeRouteGuard";
+import { MultiVendorAppearanceProvider } from "@/lib/context/multivendor-appearance";
 
 function ModeProviders({
   children,
@@ -64,11 +65,13 @@ function ModeProviders({
                 <LocationProvider>
                   <UserAddressProvider>
                     <SearchUIProvider>
-                      <AppLayout>
-                        <NotificationInitializer />
-                        <FirebaseForegroundHandler />
-                        <ModeRouteGuard>{children}</ModeRouteGuard>
-                      </AppLayout>
+                      <MultiVendorAppearanceProvider>
+                        <AppLayout>
+                          <NotificationInitializer />
+                          <FirebaseForegroundHandler />
+                          <ModeRouteGuard>{children}</ModeRouteGuard>
+                        </AppLayout>
+                      </MultiVendorAppearanceProvider>
                     </SearchUIProvider>
                   </UserAddressProvider>
                 </LocationProvider>

@@ -31,7 +31,7 @@ export const ToastProvider: React.FC<IToastProviderProps> = ({ children }) => {
   } | null>(null);
 
   // Handlers
-  const onShowToast = (config: IToast) => {
+  const onShowToast = React.useCallback((config: IToast) => {
     const now = Date.now();
     const normalizedTitle = config.title?.trim?.() ?? "";
     const normalizedMessage = config.message?.trim?.() ?? "";
@@ -70,11 +70,12 @@ export const ToastProvider: React.FC<IToastProviderProps> = ({ children }) => {
         />
       ),
     });
-  };
+  }, []);
 
-  const value: IToastContext = {
-    showToast: onShowToast,
-  };
+  const value: IToastContext = React.useMemo(
+    () => ({ showToast: onShowToast }),
+    [onShowToast],
+  );
 
   return (
     <ToastContext.Provider value={value}>

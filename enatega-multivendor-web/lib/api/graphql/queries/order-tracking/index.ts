@@ -65,15 +65,12 @@ export const ORDER_TRACKING = gql`query OrderDetails($orderDetailsId: String!) {
     rider{
       _id
     }
-    review {
-      _id
-    }
     paymentMethod
     paidAmount
     orderAmount
-    discountAmount
     orderStatus
     deliveryCharges
+    requestedVehicle
     tipping
     taxationAmount
     orderDate
@@ -87,7 +84,6 @@ export const ORDER_TRACKING = gql`query OrderDetails($orderDetailsId: String!) {
     acceptedAt
     pickedAt
     preparationTime
-    selectedPrepTime
     instructions
     eta {
       phase

@@ -13,6 +13,7 @@ interface MapLibreLocationPickerProps {
   center: { lat: number; lng: number };
   height?: string;
   interactive?: boolean;
+  emitInitialLocation?: boolean;
   onLocationChange?: (location: { lat: number; lng: number }) => void;
 }
 
@@ -20,6 +21,7 @@ export default function MapLibreLocationPicker({
   center,
   height = "35vh",
   interactive = true,
+  emitInitialLocation = true,
   onLocationChange,
 }: MapLibreLocationPickerProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -27,6 +29,7 @@ export default function MapLibreLocationPicker({
   const markerRef = useRef<maplibregl.Marker | null>(null);
   const centerRef = useRef(center);
   const callbackRef = useRef(onLocationChange);
+  const emitInitialRef = useRef(emitInitialLocation);
   const [mapReady, setMapReady] = useState(false);
   const [mapError, setMapError] = useState(false);
   const { theme } = useTheme();
@@ -76,7 +79,19 @@ export default function MapLibreLocationPicker({
       marker.setLngLat([location.lng, location.lat]);
       callbackRef.current?.(location);
     });
-    map.on("load", () => setMapReady(true));
+    map.on("load", () => {
+      setMapReady(true);
+      const initialCenter = centerRef.current;
+      if (
+        interactive &&
+        emitInitialRef.current &&
+        Number.isFinite(initialCenter.lat) &&
+        Number.isFinite(initialCenter.lng) &&
+        (initialCenter.lat !== 0 || initialCenter.lng !== 0)
+      ) {
+        callbackRef.current?.(initialCenter);
+      }
+    });
     map.on("error", () => setMapError(true));
     map.addControl(
       new maplibregl.AttributionControl({

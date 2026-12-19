@@ -148,9 +148,20 @@ function TrackingOrderDetails({
   const orderInstructions =
     orderTrackingDetails?.instructions ||
     t("order_details_no_instructions_text");
+  const vehicleLabels = orderTrackingDetails.requestedVehicle ? {
+    bicycle: t.has("checkout_vehicle_bicycle") ? t("checkout_vehicle_bicycle") : "Bicycle",
+    motorbike: t.has("checkout_vehicle_motorbike") ? t("checkout_vehicle_motorbike") : "Motorbike",
+    car: t.has("checkout_vehicle_car") ? t("checkout_vehicle_car") : "Car",
+  } : null;
 
   return (
     <div className="mt-8 space-y-6 flex-1 max-w-2xl md:w-auto w-full md:px-0 px-4">
+      {orderTrackingDetails.requestedVehicle && vehicleLabels && (
+        <p>
+          {t.has("checkout_selected_vehicle") ? t("checkout_selected_vehicle") : "Requested vehicle"}:{" "}
+          {vehicleLabels[orderTrackingDetails.requestedVehicle]}
+        </p>
+      )}
       <div>
         <div className="flex flex-col mb-2 md:mb-4">
           <h1 className="text-lg font-semibold dark:text-gray-100">
@@ -374,7 +385,7 @@ function TrackingOrderDetails({
       {/* Payment Info */}
       <div className="rounded-xl border p-4 dark:border-gray-700">
         <h4 className="font-semibold mb-2 dark:text-gray-100">
-          {t("order_details_paid_with_label")}
+          {t("payment_details_label")}
         </h4>
         <div className="flex items-center gap-2 text-sm">
           <i

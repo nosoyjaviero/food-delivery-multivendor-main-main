@@ -17,7 +17,7 @@ export interface IUserContextProps {
   loadingAssigned: boolean;
   errorAssigned: ApolloError | undefined;
   assignedOrders: IOrder[] | null;
-  refetchAssigned: () => void;
+  refetchAssigned: () => Promise<unknown>;
   loadMoreAssigned: () => Promise<void>;
   hasMoreAssigned: boolean;
   refetchProfile: () => Promise<unknown>;

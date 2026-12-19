@@ -11,6 +11,8 @@ import { useAuth } from "@/lib/context/auth/auth.context";
 import useCurrencyFormatter from "@/lib/hooks/useCurrencyFormatter";
 import useUser from "@/lib/hooks/useUser";
 import Image from "@/lib/ui/useable-components/safe-image";
+import { normalizeTrackingStatus } from "@/lib/ui/screen-components/protected/order-tracking/services/tracking-status";
+import type { IOrder } from "@/lib/utils/interfaces/orders.interface";
 import { useTranslations } from "next-intl";
 
 const ACTIVE_STATUSES = ["PENDING", "ACCEPTED", "ASSIGNED", "PICKED"];
@@ -26,7 +28,6 @@ export default function SingleVendorActiveOrderCard() {
   const t = useTranslations();
   const { authToken } = useAuth();
   const { profile } = useUser();
-  const { formatCurrency } = useCurrencyFormatter();
   const recent = useQuery(SINGLE_VENDOR_RECENT_ACTIVE_ORDER, {
     skip: !authToken,
     fetchPolicy: "cache-and-network",
@@ -72,9 +73,22 @@ export default function SingleVendorActiveOrderCard() {
       updatedOrder.orderId === initialOrder.orderId);
   const order = updateMatches ? updatedOrder : initialOrder;
 
-  if (!order || !ACTIVE_STATUSES.includes(order.orderStatus)) return null;
+  return <ActiveOrderCard order={order} />;
+}
 
-  const progress = Math.max(ACTIVE_STATUSES.indexOf(order.orderStatus) + 1, 1);
+export function ActiveOrderCard({ order }: { order?: IOrder | null }) {
+  const t = useTranslations();
+  const { formatCurrency } = useCurrencyFormatter();
+  if (!order?.orderId) return null;
+
+  const normalizedStatus = normalizeTrackingStatus(
+    order.orderStatus,
+    Boolean(order.rider?._id),
+  );
+  const status = normalizedStatus === "ON_ROUTE" ? "PICKED" : normalizedStatus;
+  if (!ACTIVE_STATUSES.includes(status)) return null;
+
+  const progress = ACTIVE_STATUSES.indexOf(status) + 1;
   const itemCount = (order.items || []).reduce(
     (total: number, item: { quantity?: number }) =>
       total + (item.quantity || 0),
@@ -160,9 +174,11 @@ export default function SingleVendorActiveOrderCard() {
                 {itemCount}{" "}
                 {itemCount === 1 ? t("item_label") : t("items_label")}
               </span>
-              <span className="font-medium text-gray-900 dark:text-white">
-                {formatCurrency(order.orderAmount)}
-              </span>
+              {order.orderAmount != null && (
+                <span className="font-medium text-gray-900 dark:text-white">
+                  {formatCurrency(order.orderAmount)}
+                </span>
+              )}
               {destination && (
                 <span className="max-w-sm truncate">{destination}</span>
               )}

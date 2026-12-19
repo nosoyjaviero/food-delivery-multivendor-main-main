@@ -21,6 +21,8 @@ import ShopTypes from "@/lib/ui/screen-components/protected/home/discovery/shop-
 import { useAppMode } from "@/lib/mode";
 import SingleVendorDiscovery from "@/lib/ui/single-vendor/Discovery";
 import { useTranslations } from "next-intl";
+import MultiVendorActiveOrderCard from "./multi-vendor-active-order-card";
+import TaxiHomeCard from "./taxi-home-card";
 
 export default function DiscoveryScreen() {
   const { isSingleVendor } = useAppMode();
@@ -112,7 +114,12 @@ function MultiVendorDiscovery() {
     !loading &&
     !restaurantsLoading
   ) {
-    return <CommingSoonScreen />;
+    return (
+      <>
+        <MultiVendorActiveOrderCard />
+        <CommingSoonScreen />
+      </>
+    );
   }
 
   return (
@@ -126,6 +133,8 @@ function MultiVendorDiscovery() {
         </p>
       )}
       <DiscoveryBannerSection />
+      <MultiVendorActiveOrderCard />
+      <TaxiHomeCard />
       <OrderItAgain />
       <ShopTypes />
       <MostOrderedRestaurants

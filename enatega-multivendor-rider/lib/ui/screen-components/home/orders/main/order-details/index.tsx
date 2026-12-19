@@ -32,8 +32,8 @@ import MapView, {
   MAP_STYLE_LIGHT,
   MapViewDirections,
   Marker,
-} from "@/lib/ui/useable-components/platform-map";
-import type { LatLng, MapViewRef } from "@/lib/ui/useable-components/platform-map";
+} from "@/lib/ui/useable-components/rider-map";
+import type { LatLng, MapViewRef } from "@/lib/ui/useable-components/rider-map";
 
 // Methods
 import { linkToMapsApp } from "@/lib/utils/methods";
@@ -298,55 +298,24 @@ export default function OrderDetailScreen() {
   );
 
   const openMaps = () => {
-    try {
-      // Validate all required coordinates to prevent app crashes
-      // when trying to construct navigation URLs with invalid data
-      if (!isValidCoordinate(locationPin?.location)) {
-        console.log("Invalid rider location for maps navigation");
-        Alert.alert(t("Navigation Error"), t("Rider location is unavailable."));
-        return;
-      }
-
-      if (!isValidCoordinate(restaurantAddressPin?.location)) {
-        console.log("Invalid store location for maps navigation");
-        Alert.alert(
-          t("Navigation Error"),
-          t("Restaurant location is unavailable."),
-        );
-        return;
-      }
-
-      if (!isValidCoordinate(deliveryAddressPin?.location)) {
-        console.log("Invalid customer location for maps navigation");
-        Alert.alert(
-          t("Navigation Error"),
-          t("Delivery location is unavailable."),
-        );
-        return;
-      }
-
-      const store = `${restaurantAddressPin.location.latitude},${restaurantAddressPin.location.longitude}`;
-      const customer = `${deliveryAddressPin.location.latitude},${deliveryAddressPin.location.longitude}`;
-
-      const destination = order?.orderStatus === "PICKED" ? customer : store;
-      const mapsUrl =
-        Platform.OS === "ios"
-          ? `maps://?daddr=${encodeURIComponent(destination)}`
-          : `geo:0,0?q=${encodeURIComponent(destination)}`;
-      Linking.openURL(mapsUrl).catch(() => {
-        Alert.alert(
-          t("Navigation Error"),
-          t("Could not open maps application"),
-        );
-      });
-    } catch (error) {
-      // Added global error handling
-      console.log("Error opening maps:", error);
+    const isDelivery = ["PICKED", "DELIVERED"].includes(order?.orderStatus ?? "") ||
+      ["PICKED_UP", "ON_ROUTE", "DELIVERED"].includes(order?.orderState ?? "");
+    const point = isDelivery ? deliveryAddressPin?.location : restaurantAddressPin?.location;
+    if (!isValidCoordinate(point)) {
       Alert.alert(
         t("Navigation Error"),
-        t("An error occurred when trying to open maps"),
+        t(isDelivery ? "Delivery location is unavailable." : "Restaurant location is unavailable."),
       );
+      return;
     }
+    const destination = `${point.latitude},${point.longitude}`;
+    const mapsUrl =
+      Platform.OS === "ios"
+        ? `maps://?daddr=${encodeURIComponent(destination)}`
+        : `geo:0,0?q=${encodeURIComponent(destination)}`;
+    Linking.openURL(mapsUrl).catch(() => {
+      Alert.alert(t("Navigation Error"), t("Could not open maps application"));
+    });
   };
 
   // Move the marker only when the rider's coordinates actually change,

@@ -2,6 +2,7 @@ import json
 import math
 import secrets
 from decimal import Decimal, InvalidOperation
+from zoneinfo import ZoneInfo
 
 from django.conf import settings
 from django.contrib.auth.hashers import check_password, make_password
@@ -12,6 +13,7 @@ from django.db import IntegrityError, transaction
 from django.db.models import Q
 from django.http import JsonResponse
 from django.utils import timezone
+from django.utils.dateparse import parse_datetime
 from django.utils.text import slugify
 from django.views.decorators.http import require_http_methods
 from google.auth.exceptions import GoogleAuthError
@@ -35,6 +37,9 @@ from catalog.models import (
 )
 from catalog.services.rider_dispatch import RiderCandidate, rank_rider_candidates
 from catalog.services.business_notifications import queue_business_event
+from catalog.services.opening_hours import next_schedule_transition, restaurant_is_open
+
+_COSTA_RICA = ZoneInfo("America/Costa_Rica")
 
 
 _ACTIVE_ORDER_STATUSES = {
@@ -115,6 +120,46 @@ def _boolean(value, name):
     return value
 
 
+def _opening_times(value):
+    days = {"MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN"}
+    if not isinstance(value, list):
+        raise ValueError("El horario debe ser una lista de días.")
+    seen = set()
+    result = []
+    for entry in value:
+        if not isinstance(entry, dict) or not isinstance(entry.get("day"), str):
+            raise ValueError("Cada horario debe tener un día válido.")
+        day = entry["day"].strip().upper()
+        if day not in days or day in seen:
+            raise ValueError("El horario contiene un día inválido o repetido.")
+        seen.add(day)
+        slots = entry.get("times")
+        if not isinstance(slots, list):
+            raise ValueError("Los intervalos de horario deben ser una lista.")
+        normalized_slots = []
+        for slot in slots:
+            if not isinstance(slot, dict):
+                raise ValueError("El intervalo de horario es inválido.")
+            times = []
+            for key in ("startTime", "endTime"):
+                time = slot.get(key)
+                if (
+                    not isinstance(time, list)
+                    or len(time) != 2
+                    or not all(isinstance(part, str) and part.isascii() and part.isdigit() for part in time)
+                ):
+                    raise ValueError("Las horas deben tener formato válido.")
+                hour, minute = map(int, time)
+                if hour > 23 or minute > 59:
+                    raise ValueError("Las horas deben estar entre 00:00 y 23:59.")
+                times.append([f"{hour:02d}", f"{minute:02d}"])
+            if times[0] == times[1]:
+                raise ValueError("La apertura y el cierre no pueden ser iguales.")
+            normalized_slots.append({"startTime": times[0], "endTime": times[1]})
+        result.append({"day": day, "times": normalized_slots})
+    return result
+
+
 def _slug_for(model, value):
     base = slugify(value)[:160] or "item"
     slug = base
@@ -162,7 +207,33 @@ def _serialize_offer(deal):
         "discountType": deal.discount_type,
         "discountValue": str(deal.discount_value),
         "isActive": deal.is_active,
+        "startsAt": deal.starts_at.isoformat() if deal.starts_at else None,
+        "endsAt": deal.ends_at.isoformat() if deal.ends_at else None,
+        "status": deal.status(),
     }
+
+
+def _deal_datetime(value, label):
+    if value in (None, ""):
+        return None
+    if not isinstance(value, str):
+        raise ValueError(f"{label} no es una fecha válida.")
+    try:
+        parsed = parse_datetime(value.strip())
+    except ValueError:
+        parsed = None
+    if parsed is None:
+        raise ValueError(f"{label} no es una fecha válida.")
+    if timezone.is_naive(parsed):
+        parsed = parsed.replace(tzinfo=_COSTA_RICA)
+    return parsed
+
+
+def _check_deal_schedule(starts_at, ends_at, ends_changed):
+    if starts_at and ends_at and ends_at <= starts_at:
+        raise ValueError("La fecha de fin debe ser posterior a la de inicio.")
+    if ends_changed and ends_at and ends_at <= timezone.now():
+        raise ValueError("La fecha de fin ya pasó. Elige una fecha futura.")
 
 
 def _order_source(order_id, business, lock=False):
@@ -196,6 +267,12 @@ def _serialize_order(order, source):
         "customerEmail": order.customer.identifier,
         "amount": str(order.order_amount),
         "deliveryCharges": str(order.delivery_charges),
+        "requestedVehicle": getattr(order, "requested_vehicle", "") or None,
+        "riderRate": (
+            str(order.rider_rate)
+            if isinstance(order, MultiVendorOrder) and order.rider_rate is not None
+            else None
+        ),
         "tipping": str(order.tipping),
         "taxationAmount": str(order.taxation_amount),
         "paymentStatus": order.payment_status,
@@ -235,16 +312,6 @@ def _serialize_rider(profile):
     }
 
 
-def _coordinate(address, key):
-    value = address.get(key)
-    if value is None and isinstance(address.get("location"), dict):
-        value = address["location"].get(key)
-    try:
-        return float(value)
-    except (TypeError, ValueError):
-        return None
-
-
 def _input_coordinate(body, key):
     value = body.get(key)
     if value in (None, ""):
@@ -271,35 +338,34 @@ def _distance_km(lat1, lon1, lat2, lon2):
     return 2 * earth_radius_km * math.asin(math.sqrt(haversine))
 
 
-def _dispatch_origin(business, fallback_address):
-    coordinates = None
+class PickupLocationRequired(ValueError):
+    pass
+
+
+def _dispatch_origin(business):
+    """Devuelve la ubicación de recogida guardada del negocio, o (None, None)."""
+    candidates = []
     if business.restaurant_id:
         coordinates = (business.restaurant.location or {}).get("coordinates")
-    if not coordinates:
-        configured = business.delivery_settings.get("pickupCoordinates")
-        if isinstance(configured, dict):
-            latitude = _coordinate(configured, "latitude")
-            longitude = _coordinate(configured, "longitude")
-            if latitude is not None and longitude is not None:
-                return latitude, longitude
-        elif isinstance(configured, (list, tuple)) and len(configured) >= 2:
-            try:
-                return float(configured[1]), float(configured[0])
-            except (TypeError, ValueError):
-                pass
-        return (
-            _coordinate(fallback_address, "latitude"),
-            _coordinate(fallback_address, "longitude"),
-        )
-    if isinstance(coordinates, (list, tuple)) and len(coordinates) >= 2:
+        if isinstance(coordinates, (list, tuple)) and len(coordinates) >= 2:
+            candidates.append((coordinates[1], coordinates[0]))
+    configured = business.delivery_settings.get("pickupCoordinates")
+    if isinstance(configured, dict):
+        candidates.append((configured.get("latitude"), configured.get("longitude")))
+    elif isinstance(configured, (list, tuple)) and len(configured) >= 2:
+        candidates.append((configured[1], configured[0]))
+    for latitude, longitude in candidates:
         try:
-            return float(coordinates[1]), float(coordinates[0])
+            latitude, longitude = float(latitude), float(longitude)
         except (TypeError, ValueError):
-            pass
-    return (
-        _coordinate(fallback_address, "latitude"),
-        _coordinate(fallback_address, "longitude"),
-    )
+            continue
+        if (
+            math.isfinite(latitude) and math.isfinite(longitude)
+            and -90 <= latitude <= 90 and -180 <= longitude <= 180
+            and (latitude != 0 or longitude != 0)
+        ):
+            return latitude, longitude
+    return None, None
 
 
 def _assign_best_rider(order, business):
@@ -307,24 +373,33 @@ def _assign_best_rider(order, business):
     order = order_model.objects.select_for_update().get(pk=order.pk)
     if order.status in {"DELIVERED", "CANCELLED"}:
         raise ValueError("El pedido ya finalizó.")
+    if isinstance(order, SingleVendorOrder) and order.status != "READY_FOR_PICKUP":
+        raise ValueError("Marca el pedido como listo antes de asignar un repartidor.")
+    if isinstance(order, SingleVendorOrder) and order.is_picked_up:
+        raise ValueError("Este pedido es para retiro en tienda y no necesita repartidor.")
     if order.assigned_rider_id:
         return order.assigned_rider
-    if business.delivery_zone_id is None:
-        raise ValueError("Configura una zona de entrega antes de asignar repartidores.")
-    latitude, longitude = _dispatch_origin(business, order.address)
+    latitude, longitude = _dispatch_origin(business)
     if latitude is None or longitude is None:
-        raise ValueError("El pedido no contiene coordenadas de entrega.")
+        raise PickupLocationRequired(
+            "Guarda la ubicación de recogida del negocio en Configuración antes de asignar repartidores."
+        )
 
-    profiles = list(
-        RiderProfile.objects.select_for_update()
+    scope = Q(business=business) | Q(platform_delivery_approved=True)
+    profiles_query = (
+        RiderProfile.objects.select_for_update(of=("self",))
         .select_related("account", "zone")
         .filter(
-            business=business,
-            zone=business.delivery_zone,
+            scope,
             account__is_active=True,
             is_available=True,
         )
+        .exclude(taxi_driver__isnull=False, platform_delivery_approved=False)
     )
+    requested_vehicle = getattr(order, "requested_vehicle", "")
+    if requested_vehicle:
+        profiles_query = profiles_query.filter(vehicle_type=requested_vehicle)
+    profiles = list(profiles_query)
     candidates = []
     profiles_by_id = {}
     for profile in profiles:
@@ -351,12 +426,15 @@ def _assign_best_rider(order, business):
         candidates.append(candidate)
         profiles_by_id[candidate.rider_id] = profile
 
-    ranked = rank_rider_candidates(
-        candidates,
-        zone_id=str(business.delivery_zone_id),
-    )
+    ranked = rank_rider_candidates(candidates)
     if not ranked:
-        raise LookupError("No hay repartidores disponibles en la zona del pedido.")
+        vehicle_note = " con el vehículo solicitado" if requested_vehicle else ""
+        if not profiles:
+            raise LookupError(f"No hay repartidores disponibles{vehicle_note}.")
+        raise LookupError(
+            f"Ningún repartidor disponible{vehicle_note} está cerca de tu ubicación de recogida "
+            "o tiene su ubicación configurada."
+        )
     selected = profiles_by_id[ranked[0].rider_id]
     order.assigned_rider = selected
     order.save(update_fields=["assigned_rider"])
@@ -671,6 +749,9 @@ def portal_offers(request):
             and discount_value > 100
         ):
             raise ValueError("El descuento porcentual no puede superar el 100%.")
+        starts_at = _deal_datetime(body.get("startsAt"), "La fecha de inicio")
+        ends_at = _deal_datetime(body.get("endsAt"), "La fecha de fin")
+        _check_deal_schedule(starts_at, ends_at, ends_changed=True)
         deal = ProductDeal.objects.update_or_create(
             variation=variation,
             defaults={
@@ -679,6 +760,8 @@ def portal_offers(request):
                 "discount_type": discount_type,
                 "discount_value": discount_value,
                 "is_active": _boolean(body.get("isActive", True), "isActive"),
+                "starts_at": starts_at,
+                "ends_at": ends_at,
             },
         )[0]
         queue_business_event(
@@ -734,6 +817,11 @@ def portal_offer_detail(request, offer_id):
             deal.discount_value = value
         if "isActive" in body:
             deal.is_active = _boolean(body["isActive"], "isActive")
+        if "startsAt" in body:
+            deal.starts_at = _deal_datetime(body["startsAt"], "La fecha de inicio")
+        if "endsAt" in body:
+            deal.ends_at = _deal_datetime(body["endsAt"], "La fecha de fin")
+        _check_deal_schedule(deal.starts_at, deal.ends_at, ends_changed="endsAt" in body)
         if (
             deal.discount_type == ProductDeal.DiscountType.PERCENTAGE
             and deal.discount_value > 100
@@ -809,6 +897,8 @@ def portal_order_detail(request, order_id, action=None):
                     "assignedRider": _serialize_rider(rider),
                 }
             )
+        except PickupLocationRequired as error:
+            return _response_error(str(error), 409, "PICKUP_LOCATION_REQUIRED")
         except ValueError as error:
             return _response_error(str(error), 409, "DISPATCH_UNAVAILABLE")
         except LookupError as error:
@@ -836,7 +926,12 @@ def portal_order_detail(request, order_id, action=None):
                 return _response_error("Pedido no encontrado.", 404, "NOT_FOUND")
             updated_fields = []
             if status is not None:
-                if status not in _STATUS_TRANSITIONS.get(order.status, set()):
+                can_start_preparing = (
+                    isinstance(order, SingleVendorOrder)
+                    and order.status == "PENDING"
+                    and status == "PREPARING"
+                )
+                if status not in _STATUS_TRANSITIONS.get(order.status, set()) and not can_start_preparing:
                     return _response_error(
                         f"No se puede cambiar de {order.status} a {status}.",
                         409,
@@ -1010,12 +1105,46 @@ def portal_rider_detail(request, rider_id):
 
 
 def _settings_payload(business):
+    pickup_address = ""
+    pickup_coordinates = None
+    if business.restaurant_id:
+        pickup_address = business.restaurant.address
+        pickup_coordinates = (business.restaurant.location or {}).get("coordinates")
+    else:
+        pickup_address = business.delivery_settings.get("pickupAddress", "")
+        pickup_coordinates = business.delivery_settings.get("pickupCoordinates")
+        if isinstance(pickup_coordinates, dict):
+            pickup_coordinates = [
+                pickup_coordinates.get("longitude"), pickup_coordinates.get("latitude")
+            ]
+    pickup_location = None
+    if (
+        isinstance(pickup_address, str)
+        and isinstance(pickup_coordinates, (list, tuple))
+        and len(pickup_coordinates) == 2
+    ):
+        try:
+            longitude, latitude = (float(value) for value in pickup_coordinates)
+            if (
+                math.isfinite(latitude) and math.isfinite(longitude)
+                and -90 <= latitude <= 90 and -180 <= longitude <= 180
+                and (latitude != 0 or longitude != 0)
+            ):
+                pickup_location = {
+                    "address": pickup_address,
+                    "latitude": latitude,
+                    "longitude": longitude,
+                }
+        except (TypeError, ValueError, OverflowError):
+            pass
     settings_data = {
         "businessName": business.name,
         "mode": business.mode,
         "deliveryZoneId": business.delivery_zone_id,
         "deliveryZoneName": business.delivery_zone.title if business.delivery_zone_id else "",
         "deliverySettings": business.delivery_settings,
+        "hasRestaurant": bool(business.restaurant_id),
+        "pickupLocation": pickup_location,
     }
     if business.mode == BusinessProfile.Mode.SINGLE:
         configuration = StoreConfiguration.objects.filter(pk=1).first()
@@ -1042,6 +1171,11 @@ def _settings_payload(business):
                 "deliveryTime": business.restaurant.delivery_time,
                 "freeDelivery": business.restaurant.free_delivery,
                 "isAvailable": business.restaurant.is_available,
+                "isActive": business.restaurant.is_active,
+                "openingTimes": business.restaurant.opening_times,
+                "openingOverride": business.restaurant.opening_override,
+                "openingOverrideUntil": business.restaurant.opening_override_until,
+                "isOpen": restaurant_is_open(business.restaurant),
                 "deliveryRate": str(delivery_rate),
             }
         )
@@ -1086,10 +1220,46 @@ def portal_settings(request):
             if "deliverySettings" in body:
                 if not isinstance(body["deliverySettings"], dict):
                     raise ValueError("Los ajustes de entrega deben ser un objeto.")
-                business.delivery_settings = body["deliverySettings"]
+                delivery_settings = body["deliverySettings"].copy()
+                if business.mode == BusinessProfile.Mode.SINGLE:
+                    for field in ("pickupAddress", "pickupCoordinates"):
+                        if field not in delivery_settings and field in business.delivery_settings:
+                            delivery_settings[field] = business.delivery_settings[field]
+                business.delivery_settings = delivery_settings
 
             configuration = None
             restaurant = business.restaurant if business.restaurant_id else None
+            if business.mode == BusinessProfile.Mode.MULTI and restaurant is None:
+                raise ValueError("Este negocio no tiene un restaurante asociado.")
+            if "pickupLocation" in body:
+                pickup = body["pickupLocation"]
+                if not isinstance(pickup, dict):
+                    raise ValueError("Configura una dirección y ubicación de recogida válidas.")
+                address = pickup.get("address")
+                if not isinstance(address, str) or not address.strip() or len(address.strip()) > 255:
+                    raise ValueError("La dirección de recogida debe tener entre 1 y 255 caracteres.")
+                for field in ("latitude", "longitude"):
+                    if isinstance(pickup.get(field), bool):
+                        raise ValueError("Las coordenadas de recogida deben ser números válidos.")
+                latitude = _input_coordinate(pickup, "latitude")
+                longitude = _input_coordinate(pickup, "longitude")
+                if latitude is None or longitude is None or (latitude == 0 and longitude == 0):
+                    raise ValueError("Selecciona una ubicación de recogida válida en el mapa.")
+                if restaurant:
+                    restaurant.address = address.strip()
+                    restaurant.location = {
+                        **(restaurant.location or {}),
+                        "coordinates": [float(longitude), float(latitude)],
+                    }
+                else:
+                    business.delivery_settings = {
+                        **business.delivery_settings,
+                        "pickupAddress": address.strip(),
+                        "pickupCoordinates": {
+                            "latitude": float(latitude),
+                            "longitude": float(longitude),
+                        },
+                    }
             if business.mode == BusinessProfile.Mode.SINGLE:
                 configuration, _ = StoreConfiguration.objects.get_or_create(pk=1)
                 if "deliveryRate" in body:
@@ -1109,6 +1279,8 @@ def portal_settings(request):
                         raise ValueError("El símbolo de la moneda base es ₡.")
                     configuration.currency_symbol = "₡"
                 configuration.save()
+                if restaurant and ("pickupLocation" in body or "businessName" in body):
+                    restaurant.save(update_fields=["name", "address", "location"])
             elif restaurant:
                 delivery_settings = business.delivery_settings.copy()
                 if "deliveryRate" in body:
@@ -1140,6 +1312,12 @@ def portal_settings(request):
                     restaurant.is_available = _boolean(
                         body["isAvailable"], "isAvailable"
                     )
+                if "openingTimes" in body:
+                    opening_times = _opening_times(body["openingTimes"])
+                    if opening_times != restaurant.opening_times:
+                        restaurant.opening_override = None
+                        restaurant.opening_override_until = None
+                    restaurant.opening_times = opening_times
                 restaurant.save()
 
             business.save()
@@ -1148,5 +1326,34 @@ def portal_settings(request):
                     zone=business.delivery_zone
                 )
             return JsonResponse({"settings": _settings_payload(business)})
+    except ValueError as error:
+        return _response_error(str(error))
+
+
+@require_http_methods(["POST"])
+def portal_restaurant_status(request):
+    auth, error = _business_account(request)
+    if error:
+        return error
+    _, business = auth
+    if business.mode != BusinessProfile.Mode.MULTI or not business.restaurant_id:
+        return _response_error("Este negocio no tiene un restaurante multivendedor asociado.")
+    try:
+        action = _json_body(request).get("action")
+        if action not in ("open", "close", "schedule"):
+            raise ValueError("Selecciona abrir, cerrar o seguir el horario.")
+        with transaction.atomic():
+            restaurant = Restaurant.objects.select_for_update().get(pk=business.restaurant_id)
+            if action == "open" and not restaurant.is_active:
+                raise ValueError("El restaurante está desactivado por la administración.")
+            restaurant.is_available = True
+            restaurant.opening_override = None if action == "schedule" else action == "open"
+            restaurant.opening_override_until = (
+                None if action == "schedule"
+                else next_schedule_transition(restaurant.opening_times)
+            )
+            restaurant.save(update_fields=["is_available", "opening_override", "opening_override_until"])
+            business.restaurant = restaurant
+        return JsonResponse({"settings": _settings_payload(business)})
     except ValueError as error:
         return _response_error(str(error))

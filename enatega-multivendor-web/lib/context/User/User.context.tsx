@@ -12,6 +12,7 @@ import {
   useApolloClient,
   useLazyQuery,
   useMutation,
+  useQuery,
 } from "@apollo/client";
 import React, {
   createContext,
@@ -25,18 +26,15 @@ import React, {
 import { v4 } from "uuid";
 
 import {
-  IAddon,
-  ICategory,
-  IFood,
-  IOption,
   IOrder,
   IOrderEta,
   IProfileResponse,
   IRestaurant,
-  IVariation,
 } from "@/lib/utils/interfaces";
 import { getAccessToken, invalidateClientSession } from "@/lib/utils/methods/auth";
 import { modeStorage, useAppMode } from "@/lib/mode";
+import { hydrateMultiVendorCart, updateMultiVendorQuantity } from "@/lib/mode/multiVendorCart";
+import { GET_RESTAURANT_BY_ID_SLUG } from "@/lib/api/graphql/queries/restaurants";
 import {
   getSingleVendorCartDisplayPricing,
   isSingleVendorCartConfiguration,
@@ -356,71 +354,33 @@ export const UserProvider: React.FC<{ children: ReactNode }> = (props) => {
   const transformCartWithFoodInfo = useCallback(
     (cartItems: CartItem[], foodsData: IRestaurant): CartItem[] => {
       if (!foodsData || !cartItems.length) return cartItems;
-
-      // Extract all foods from categories
-      const foods = foodsData.categories
-        ? foodsData.categories.flatMap((c: ICategory) => c.foods)
-        : [];
-
-      // Get addons and options data
-      const { addons, options } = foodsData;
-
-      if (!foods.length || !addons || !options) return cartItems;
-
-      // Transform each cart item with display info
-      return cartItems.map((cartItem) => {
-        // Find the food item
-        const foodItem = foods.find((food: IFood) => food._id === cartItem._id);
-        if (!foodItem) return cartItem;
-
-        // Find the variation
-        const variationItem = foodItem.variations.find(
-          (v: IVariation) => v._id === cartItem.variation._id,
-        );
-        if (!variationItem) return cartItem;
-
-        // Create the full title
-        const foodTitle = foodItem.title;
-        const variationTitle = variationItem.title;
-        const title = `${foodTitle}(${variationTitle})`;
-
-        // Calculate price
-        let totalPrice = variationItem.price;
-
-        // Process addons and create optionTitles
-        let optionTitles: string[] = [];
-
-        if (cartItem.addons && cartItem.addons.length > 0) {
-          cartItem.addons.forEach((addon) => {
-            const addonItem = addons.find((a: IAddon) => a._id === addon._id);
-            if (!addonItem) return;
-
-            addon.options.forEach((opt) => {
-              const optionItem = options.find(
-                (o: IOption) => o._id === opt._id,
-              );
-              if (!optionItem) return;
-
-              totalPrice += optionItem.price;
-              if (optionItem.title) {
-                optionTitles.push(optionItem.title);
-              }
-            });
-          });
-        }
-
-        return {
-          ...cartItem,
-          foodTitle,
-          variationTitle,
-          title,
-          optionTitles,
-          price: totalPrice.toFixed(2),
-        };
-      });
+      return hydrateMultiVendorCart(cartItems, foodsData);
     },
     [],
   );
+
+  const { data: cartRestaurantData, error: cartRestaurantError } = useQuery(
+    GET_RESTAURANT_BY_ID_SLUG,
+    {
+      variables: { id: restaurant },
+      skip: isSingleVendor || !restaurant || !cart.length,
+      fetchPolicy: "cache-and-network",
+      errorPolicy: "all",
+    },
+  );
+
+  useEffect(() => {
+    if (cartRestaurantError) console.error("Unable to load cart product prices:", cartRestaurantError);
+  }, [cartRestaurantError]);
+
+  useEffect(() => {
+    if (isSingleVendor || !cartRestaurantData?.restaurant || !cart.length) return;
+    const hydrated = transformCartWithFoodInfo(cart, cartRestaurantData.restaurant);
+    if (JSON.stringify(hydrated) !== JSON.stringify(cart)) {
+      setCart(hydrated);
+      modeStorage.set("cartItems", JSON.stringify(hydrated));
+    }
+  }, [cart, cartRestaurantData, isSingleVendor, transformCartWithFoodInfo]);
 
   const onInit = useCallback(
     async (isSubscribed: boolean) => {
@@ -667,8 +627,10 @@ export const UserProvider: React.FC<{ children: ReactNode }> = (props) => {
 
       if (cartIndex !== -1) {
         // Important: Set the exact new quantity instead of adding to prevent potential double-increments
-        updatedCart[cartIndex].quantity =
-          updatedCart[cartIndex].quantity + quantity;
+        updatedCart[cartIndex] = {
+          ...updatedCart[cartIndex],
+          quantity: updatedCart[cartIndex].quantity + quantity,
+        };
 
         // Save to local storage
         if (typeof window !== "undefined") {
@@ -715,7 +677,10 @@ export const UserProvider: React.FC<{ children: ReactNode }> = (props) => {
       if (cartIndex === -1) return prevCart;
 
       // Important: Ensure we're only decreasing by exactly 1
-      updatedCart[cartIndex].quantity = updatedCart[cartIndex].quantity - 1;
+      updatedCart[cartIndex] = {
+        ...updatedCart[cartIndex],
+        quantity: updatedCart[cartIndex].quantity - 1,
+      };
       const items = updatedCart.filter((c) => c.quantity > 0);
 
       // Update localStorage
@@ -984,50 +949,9 @@ export const UserProvider: React.FC<{ children: ReactNode }> = (props) => {
         return;
       }
 
-      // Use a local variable that will be unique to each function call
-      // This ensures the flag is reset for each new click
-      let updateApplied = false;
-
       setCart((prevCart) => {
-        // If we've already applied an update in this callback invocation, don't do it again
-        if (updateApplied) {
-          return prevCart;
-        }
-
-        const updatedCart = [...prevCart];
-        const cartIndex = updatedCart.findIndex((c) => c.key === key);
-
-        if (cartIndex === -1) {
-          return prevCart;
-        }
-
-        const currentItem = updatedCart[cartIndex];
-        const currentQuantity = currentItem.quantity;
-        console.log(
-          `[UserContext] Current quantity for ${key}: ${currentQuantity}`,
-        );
-
-        // For decrement
-        if (safeChange < 0) {
-          if (currentQuantity <= 1) {
-            updatedCart.splice(cartIndex, 1);
-          } else {
-            updatedCart[cartIndex] = {
-              ...currentItem,
-              quantity: currentQuantity + safeChange,
-            };
-          }
-        }
-        // For increment
-        else {
-          updatedCart[cartIndex] = {
-            ...currentItem,
-            quantity: currentQuantity + safeChange,
-          };
-        }
-
-        // Mark that we've applied an update
-        updateApplied = true;
+        const updatedCart = updateMultiVendorQuantity(prevCart, key, safeChange);
+        if (updatedCart === prevCart) return prevCart;
 
         // Update localStorage
         if (typeof window !== "undefined") {
@@ -1057,8 +981,8 @@ export const UserProvider: React.FC<{ children: ReactNode }> = (props) => {
     return cart
       .reduce((total, item) => {
         const priceRaw =
-          (item.variation as { price?: number | string })?.price ??
           item.price ??
+          (item.variation as { price?: number | string })?.price ??
           0;
         const price =
           typeof priceRaw === "string" ? parseFloat(priceRaw) : priceRaw;

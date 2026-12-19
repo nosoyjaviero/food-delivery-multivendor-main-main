@@ -1,9 +1,8 @@
 /* eslint-disable max-lines */
-/* eslint-disable @typescript-eslint/no-explicit-any */
 
 "use client";
 
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { Dialog } from "primereact/dialog";
 import { useMutation } from "@apollo/client";
 import { AnimatePresence, motion } from "framer-motion";
@@ -61,6 +60,10 @@ import { USER_CURRENT_LOCATION_LS_KEY } from "@/lib/utils/constants";
 import AppartmentSvg from "@/lib/utils/assets/svg/apartment";
 import { useTranslations } from "next-intl";
 import MapLibreLocationPicker from "../maplibre-location-picker";
+import {
+  getAddressDisplayName,
+  isCoordinateAddress,
+} from "@/lib/utils/address-display";
 
 const variants = {
   enter: (direction: number) => ({
@@ -95,7 +98,7 @@ export default function UserAddressComponent(
   props: IUserAddressComponentProps
 ) {
   // Props
-  const { visible, onHide, editAddress, confirmYourAddress } = props;
+  const { visible, onHide, onConfirm, editAddress, confirmYourAddress } = props;
 
   // States
   const [modifiyingId, setModifyingId] = useState("");
@@ -103,7 +106,8 @@ export default function UserAddressComponent(
   const [selectedCity, setSelectedCity] = useState<IDropdownSelectItem | null>(
     null
   );
-  const [newDraggedCenter, setNewDraggedCenter] = useState({ lat: 0, lng: 0 });
+  const [newDraggedCenter, setNewDraggedCenter] = useState<{ lat: number; lng: number } | null>(null);
+  const lookupVersion = useRef(0);
   const [selectedLocationType, setSelectedLocationType] =
     useState<string>("House");
   const [search, setSearch] = useState<string>("");
@@ -113,9 +117,13 @@ export default function UserAddressComponent(
   const [selectedPlaceObject, setSelectedPlaceObject] =
     useState<MapPlace | null>(null);
   const [searchError, setSearchError] = useState("");
+  const [requestingLocation, setRequestingLocation] = useState(false);
+  const [resolvedSavedAddresses, setResolvedSavedAddresses] = useState<
+    Record<string, string>
+  >({});
 
   // Hook
-  const { profile, loadingProfile } = useUser();
+  const { profile, loadingProfile, fetchProfile } = useUser();
   const { getCurrentLocation } = useLocation();
   const { getAddress } = useGeocoding();
   const { userAddress, setUserAddress } = useUserAddress();
@@ -157,7 +165,27 @@ export default function UserAddressComponent(
     if (!editAddress) return;
 
     setSelectedLocationType(editAddress?.label || "");
-    setInputValue(editAddress?.deliveryAddress || "");
+    setInputValue(getAddressDisplayName(editAddress));
+    const coordinates = editAddress.location?.coordinates;
+    if (coordinates) setNewDraggedCenter({ lat: Number(coordinates[1]), lng: Number(coordinates[0]) });
+    if (isCoordinateAddress(editAddress.deliveryAddress) && coordinates) {
+      const version = ++lookupVersion.current;
+      void getAddress(Number(coordinates[1]), Number(coordinates[0]))
+        .then(({ formattedAddress }) => {
+          if (version === lookupVersion.current) setInputValue(formattedAddress);
+        })
+        .catch((error: unknown) => {
+          if (version !== lookupVersion.current) return;
+          showToast({
+            type: "info",
+            title: "Address lookup",
+            message:
+              error instanceof Error
+                ? error.message
+                : "Unable to resolve this saved location.",
+          });
+        });
+    }
     setSelectedCity(
       cities_dropdown?.find((city) => city.label === editAddress?.details) ||
         null
@@ -166,26 +194,53 @@ export default function UserAddressComponent(
   };
 
   const onHandleSelectAddress = async (address: IUserAddress) => {
-    setModifyingId(address._id);
-    changeUserSelectedAddress({
-      variables: { id: address._id },
-      onCompleted: () => {
-        const new_address = {
-          ...address,
-          location: {
-            coordinates: [
-              +(address.location?.coordinates[0] || "0"),
-              +(address.location?.coordinates[1] || "0"),
-            ] as [number, number],
-          },
-        };
+    let resolvedAddress = resolvedSavedAddresses[address._id];
+    if (isCoordinateAddress(address.deliveryAddress) && !resolvedAddress) {
+      const coordinates = address.location?.coordinates;
+      if (coordinates) {
+        try {
+          const result = await getAddress(
+            Number(coordinates[1]),
+            Number(coordinates[0]),
+          );
+          resolvedAddress = result.formattedAddress;
+          setResolvedSavedAddresses((current) => ({
+            ...current,
+            [address._id]: result.formattedAddress,
+          }));
+        } catch (error) {
+          showToast({
+            type: "info",
+            title: "Address lookup",
+            message:
+              error instanceof Error
+                ? error.message
+                : "Unable to resolve this saved location.",
+          });
+        }
+      }
+    }
 
-        setUserAddress(new_address);
-        onUseLocalStorage("delete", USER_CURRENT_LOCATION_LS_KEY);
-        setModifyingId("");
-        onHide();
-      },
-    });
+    const deliveryAddress = getAddressDisplayName(address, resolvedAddress);
+    setModifyingId(address._id);
+    try {
+      const result = await changeUserSelectedAddress({ variables: { id: address._id } });
+      if (!result.data?.selectAddress) throw new Error("Address selection was not confirmed.");
+      setUserAddress({ ...address, deliveryAddress });
+      onUseLocalStorage("delete", USER_CURRENT_LOCATION_LS_KEY);
+      onConfirm?.();
+      setIndex([0, 0]);
+      onHide();
+      await fetchProfile({ fetchPolicy: "network-only" });
+    } catch (error) {
+      showToast({
+        type: "error",
+        title: t("Address"),
+        message: error instanceof Error ? error.message : t("Address_updated_failed_message"),
+      });
+    } finally {
+      setModifyingId("");
+    }
   };
 
   const paginate = (newDirection: number) => {
@@ -204,6 +259,7 @@ export default function UserAddressComponent(
   };
 
   const handleInputChange = (value: string) => {
+    lookupVersion.current += 1;
     setInputValue(value);
   };
 
@@ -212,57 +268,36 @@ export default function UserAddressComponent(
   ) => {
     const selectedOption = event?.value as MapPlace;
     if (selectedOption) {
-      setUserAddress({
-        _id: "",
-        deliveryAddress: selectedOption.description,
-        location: {
-          coordinates: [selectedOption.longitude, selectedOption.latitude],
-        },
-        label: "Home",
-      });
+      lookupVersion.current += 1;
+      setNewDraggedCenter({ lat: selectedOption.latitude, lng: selectedOption.longitude });
+      setIsDragged(true);
       setInputValue(selectedOption.description);
       setSelectedPlaceObject(selectedOption);
     }
   };
 
-  const onCenterDraggedHandler = async (
-    location?: { lat: number; lng: number }
-  ) => {
-    const new_center = {
-      lat: location?.lat || newDraggedCenter.lat || 0,
-      lng: location?.lng || newDraggedCenter.lng || 0,
-    };
-    if (new_center.lat === 0 && new_center.lng === 0) return;
-
-    const { formattedAddress } = await getAddress(
-      new_center.lat,
-      new_center.lng
-    );
-
-    if (!formattedAddress) {
+  const onMapLocationChange = async (location: { lat: number; lng: number }) => {
+    if (location.lat === 0 && location.lng === 0) return;
+    setNewDraggedCenter(location);
+    setIsDragged(true);
+    setInputValue("");
+    const version = ++lookupVersion.current;
+    try {
+      const { formattedAddress } = await getAddress(location.lat, location.lng);
+      if (version !== lookupVersion.current) return;
+      if (!formattedAddress) throw new Error(t("failed_to_fetch_Address"));
+      setInputValue(formattedAddress);
+    } catch (error) {
+      if (version !== lookupVersion.current) return;
       showToast({
         type: "error",
-        title: "Error",
-        message: t("failed_to_fetch_Address"),
+        title: "Address lookup",
+        message:
+          error instanceof Error
+            ? error.message
+            : t("failed_to_fetch_Address"),
       });
-      return;
     }
-
-    setInputValue(formattedAddress);
-    //set isDragged to true to enable save_address button
-    setIsDragged(true);
-    // setIsDragged(true); // to enable save_address button
-    // console.log("isDragged set to true", isDragged);
-    setUserAddress({
-      _id: "",
-      deliveryAddress: formattedAddress,
-      location: { coordinates: [new_center.lng, new_center.lat] },
-      label: t("label_home"),
-    });
-  };
-
-  const onMapLocationChange = (location: { lat: number; lng: number }) => {
-    setNewDraggedCenter(location);
   };
 
   const t = useTranslations();
@@ -319,11 +354,22 @@ export default function UserAddressComponent(
   } as const;
 
   const onHandleCreateAddress = () => {
+    const addressCoordinates = newDraggedCenter
+      ? [newDraggedCenter.lng, newDraggedCenter.lat]
+      : undefined;
+    if (!addressCoordinates || !inputValue.trim()) {
+      showToast({
+        type: "warn",
+        title: t("Address"),
+        message: t("Select_your_address_prompt"),
+      });
+      return;
+    }
     const addressInput = {
       ...(editAddress?._id ? { _id: editAddress?._id } : {}),
-      longitude: `${userAddress?.location?.coordinates[0]}`,
-      latitude: `${userAddress?.location?.coordinates[1]}`,
-      deliveryAddress: userAddress?.deliveryAddress || "",
+      longitude: `${addressCoordinates?.[0] ?? ""}`,
+      latitude: `${addressCoordinates?.[1] ?? ""}`,
+      deliveryAddress: inputValue.trim(),
       details: selectedCity?.label,
       label: selectedLocationType,
     };
@@ -335,52 +381,16 @@ export default function UserAddressComponent(
   };
 
   // API Handlers
-  function onCompleted({ createAddress, editAddress }) {
-    const address_response: IUserAddress = (
-      createAddress || editAddress
-    )?.addresses.find((a: IUserAddress) => a.selected);
-
-    setUserAddress({
-      _id: address_response?._id,
-      label: selectedLocationType,
-      deliveryAddress: address_response.deliveryAddress,
-
-      location: {
-        coordinates: [
-          +(address_response.location?.coordinates[0] || "0"),
-          +(address_response.location?.coordinates[1] || "0"),
-        ],
-      },
-    });
-    setModifyingId(address_response?._id);
-    changeUserSelectedAddress({
-      variables: { id: address_response?._id },
-      onCompleted: () => {
-        const new_address = {
-          _id: address_response?._id,
-          label: selectedLocationType,
-          deliveryAddress: address_response.deliveryAddress,
-
-          location: {
-            coordinates: [
-              +(address_response.location?.coordinates[0] || "0"),
-              +(address_response.location?.coordinates[1] || "0"),
-            ] as [number, number],
-          },
-        };
-        setUserAddress(new_address);
-        onUseLocalStorage("delete", USER_CURRENT_LOCATION_LS_KEY);
-        setModifyingId("");
-        onHide();
-      },
-    });
-    setIndex([0, 0]);
-    onHide();
-    showToast({
-      title: t("Address_Saved_toast_title"),
-      type: "success",
-      message: t("Your_address_has_been_saved_successfully"),
-    });
+  function onCompleted(result: {
+    createAddress?: { savedAddress?: IUserAddress };
+    editAddress?: { savedAddress?: IUserAddress };
+  }) {
+    const saved = (result.createAddress || result.editAddress)?.savedAddress;
+    if (!saved?._id) {
+      showToast({ type: "error", title: t("Address"), message: t("Address_updated_failed_message") });
+      return;
+    }
+    void onHandleSelectAddress(saved);
   }
 
   function onError() {
@@ -414,13 +424,21 @@ export default function UserAddressComponent(
       <button
         className="w-[90%] h-fit bg-primary-color mb-2 text-gray-900 py-2 space-x-2 rtl:space-x-reverse  rounded-full text-base lg:text-[14px]"
         onClick={() => {
-          getCurrentLocation(onSetUserLocation);
-          onHide();
+          setRequestingLocation(true);
+          getCurrentLocation(async (error, location) => {
+            const selected = await onSetUserLocation(error, location);
+            setRequestingLocation(false);
+            if (selected) {
+              onConfirm?.();
+              onHide();
+            }
+          });
         }}
+        disabled={requestingLocation}
       >
         <FontAwesomeIcon
-          icon={isLocationFetching ? faSpinner : faCirclePlus}
-          spin={isLocationFetching}
+          icon={isLocationFetching || requestingLocation ? faSpinner : faCirclePlus}
+          spin={isLocationFetching || requestingLocation}
         />
         <span>{t("LoginForSavedAddresses.currentlocation")}</span>
       </button>
@@ -508,7 +526,10 @@ export default function UserAddressComponent(
                   <span
                     className={`font-inter font-normal text-xs leading-4 tracking-normal ${address.selected && !hasCurrentLocation ? "text-secondary-color" : "text-gray-400"}`}
                   >
-                    {address.deliveryAddress}
+                    {getAddressDisplayName(
+                      address,
+                      resolvedSavedAddresses[address._id],
+                    )}
                   </span>
                 </div>
               </div>
@@ -536,7 +557,11 @@ export default function UserAddressComponent(
         </button>
         <button
           className={` ${confirmYourAddress ? "block" : "hidden"} w-[90%] h-fit bg-primary-color text-gray-900 py-2 rounded-full text-base lg:text-[14px] mt-4`}
-          onClick={() => onHide()}
+          disabled={requestingLocation || isLocationFetching}
+          onClick={() => {
+            onConfirm?.();
+            onHide();
+          }}
         >
           <span> {t("confirm")}</span>
         </button>
@@ -553,10 +578,8 @@ export default function UserAddressComponent(
         </span>
       </div>
       <MapLibreLocationPicker
-        center={{
-          lat: Number(userAddress?.location?.coordinates[1]) || 0,
-          lng: Number(userAddress?.location?.coordinates[0]) || 0,
-        }}
+        center={newDraggedCenter ?? { lat: 9.7489, lng: -83.7534 }}
+        emitInitialLocation={false}
         onLocationChange={onMapLocationChange}
       />
 
@@ -568,29 +591,25 @@ export default function UserAddressComponent(
             selectedItem={selectedCity}
             setSelectedItem={async (key: string, item: IDropdownSelectItem) => {
               setSelectedCity(item);
-
-              const { coords } = JSON.parse(item.code || "");
-
-              const { formattedAddress } = await getAddress(
-                coords[1],
-                coords[0]
-              );
-
-              setInputValue(formattedAddress);
-
-              setUserAddress({
-                _id: "",
-                deliveryAddress: formattedAddress,
-                location: { coordinates: [coords[0], coords[1]] },
-                label: t("label_home"),
-              });
+              try {
+                const { coords } = JSON.parse(item.code || "");
+                await onMapLocationChange({ lat: coords[1], lng: coords[0] });
+              } catch (error) {
+                showToast({
+                  type: "error",
+                  title: "Address lookup",
+                  message:
+                    error instanceof Error
+                      ? error.message
+                      : t("failed_to_fetch_Address"),
+                });
+              }
             }}
             options={cities_dropdown}
           />
 
           <AutoComplete
-            id="google-map"
-            disabled={!selectedCity}
+            id="map-search"
             className={`mr-4 h-11 w-full border border-gray-300 px-2 text-sm focus:shadow-none focus:outline-none`}
             value={inputValue}
             completeMethod={(event) => {
@@ -679,12 +698,7 @@ export default function UserAddressComponent(
           <button
             className="w-full h-fit bg-transparent text-gray-900 dark:text-white py-2 border border-black dark:border-gray-600 rounded-full text-base lg:text-[14px]"
             onClick={() => {
-              const selectedAddress = profile?.addresses.find(
-                (address) => address.selected
-              );
-              if (selectedAddress) {
-                setUserAddress(selectedAddress);
-              }
+              lookupVersion.current += 1;
               setSelectedLocationType("House");
               setIndex([0, 0]);
               setInputValue("");
@@ -696,7 +710,7 @@ export default function UserAddressComponent(
             <span>{t("cancel_address")}</span>
           </button>
           <button
-            disabled={!isDragged && !selectedCity}
+            disabled={(!isDragged && !selectedCity) || modifyingAddressLoading || loading}
             className={`w-full h-fit  ${!isDragged && !selectedCity ? "bg-primary-light dark:bg-gray-700" : "bg-primary-color"} text-gray-900 py-2 rounded-full text-base lg:text-[14px]`}
             onClick={() => onHandleCreateAddress()}
           >
@@ -723,12 +737,10 @@ export default function UserAddressComponent(
         </span>
       </div>
       <MapLibreLocationPicker
-        center={{
-          lat: Number(editAddress?.location?.coordinates[1]) || 0,
-          lng: Number(editAddress?.location?.coordinates[0]) || 0,
-        }}
+        center={newDraggedCenter ?? { lat: 9.7489, lng: -83.7534 }}
         height="400px"
-        interactive={false}
+        emitInitialLocation={false}
+        onLocationChange={onMapLocationChange}
       />
 
       <div className="w-full flex flex-col items-center gap-y-2">
@@ -739,28 +751,25 @@ export default function UserAddressComponent(
             selectedItem={selectedCity}
             setSelectedItem={async (key: string, item: IDropdownSelectItem) => {
               setSelectedCity(item);
-
-              const { coords } = JSON.parse(item.code || "");
-
-              const { formattedAddress } = await getAddress(
-                coords[1],
-                coords[0]
-              );
-
-              setInputValue(formattedAddress);
-
-              setUserAddress({
-                _id: "",
-                deliveryAddress: formattedAddress,
-                location: { coordinates: [coords[0], coords[1]] },
-                label: t("home"),
-              });
+              try {
+                const { coords } = JSON.parse(item.code || "");
+                await onMapLocationChange({ lat: coords[1], lng: coords[0] });
+              } catch (error) {
+                showToast({
+                  type: "error",
+                  title: "Address lookup",
+                  message:
+                    error instanceof Error
+                      ? error.message
+                      : t("failed_to_fetch_Address"),
+                });
+              }
             }}
             options={cities_dropdown}
           />
 
           <AutoComplete
-            id="google-map"
+            id="map-search"
             disabled={false}
             className={`mr-4 h-11 w-full border border-gray-300 dark:text-white px-2 text-sm focus:shadow-none focus:outline-none`}
             value={inputValue}
@@ -854,12 +863,7 @@ export default function UserAddressComponent(
           <button
             className="w-full  h-fit bg-transparent text-gray-900 dark:text-white py-2 border border-black dark:border-gray-600 rounded-full text-base lg:text-[14px]"
             onClick={() => {
-              const selectedAddress = profile?.addresses.find(
-                (address) => address.selected
-              );
-              if (selectedAddress) {
-                setUserAddress(selectedAddress);
-              }
+              lookupVersion.current += 1;
               setSelectedLocationType("House");
               setIndex([0, 0]);
               setInputValue("");
@@ -871,6 +875,7 @@ export default function UserAddressComponent(
             <span>{t("cancel_address")}</span>
           </button>
           <button
+            disabled={modifyingAddressLoading || loading}
             className="w-full h-fit bg-primary-color text-gray-900 py-2 rounded-full text-base lg:text-[14px]"
             onClick={() => onHandleCreateAddress()}
           >
@@ -894,6 +899,55 @@ export default function UserAddressComponent(
   ];
 
   // Effects
+  useEffect(() => {
+    if (!visible || !profile?.addresses?.length) return;
+
+    let active = true;
+    const resolveSavedAddresses = async () => {
+      let hasLookupError = false;
+      for (const address of profile.addresses) {
+        if (!isCoordinateAddress(address.deliveryAddress)) continue;
+        const coordinates = address.location?.coordinates;
+        if (!coordinates) continue;
+
+        try {
+          const result = await getAddress(
+            Number(coordinates[1]),
+            Number(coordinates[0]),
+          );
+          if (active && result.formattedAddress) {
+            setResolvedSavedAddresses((current) => ({
+              ...current,
+              [address._id]: result.formattedAddress,
+            }));
+          }
+        } catch {
+          hasLookupError = true;
+          if (active) {
+            setResolvedSavedAddresses((current) => ({
+              ...current,
+              [address._id]: getAddressDisplayName(address),
+            }));
+          }
+        }
+      }
+
+      if (active && hasLookupError) {
+        showToast({
+          type: "info",
+          title: "Address lookup",
+          message:
+            "Some saved locations could not be resolved; their saved labels are shown instead.",
+        });
+      }
+    };
+
+    void resolveSavedAddresses();
+    return () => {
+      active = false;
+    };
+  }, [getAddress, profile?.addresses, showToast, visible]);
+
   useEffect(() => {
     const query = search.trim();
     if (!visible || query.length < 3) {
@@ -970,17 +1024,29 @@ export default function UserAddressComponent(
   }, [search, selectedPlaceObject, visible]);
 
   useEffect(() => {
-    onCenterDraggedHandler();
-  }, [newDraggedCenter]);
-
-  useEffect(() => {
     onHandleEditAddressInit();
   }, [editAddress]);
+
+  useEffect(() => {
+    if (!visible) {
+      lookupVersion.current += 1;
+      return;
+    }
+    if (!editAddress) {
+      const coordinates = userAddress?.location?.coordinates;
+      const valid = coordinates && Number.isFinite(coordinates[0]) && Number.isFinite(coordinates[1]) &&
+        (coordinates[0] !== 0 || coordinates[1] !== 0);
+      setNewDraggedCenter(valid ? { lat: coordinates[1], lng: coordinates[0] } : null);
+      setInputValue(valid ? userAddress?.deliveryAddress || "" : "");
+      setIsDragged(!!valid);
+    }
+  }, [visible, editAddress]);
 
   return (
     <Dialog
       visible={visible}
       onHide={() => {
+        lookupVersion.current += 1;
         setIndex([0, 0]);
         onHide();
       }}

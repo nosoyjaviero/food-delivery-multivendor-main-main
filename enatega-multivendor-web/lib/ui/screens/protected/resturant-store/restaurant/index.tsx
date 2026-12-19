@@ -53,8 +53,6 @@ export default function RestaurantDetailsScreen() {
   // Access the UserContext via our custom hook
   const {
     cart,
-    transformCartWithFoodInfo,
-    updateCart,
     restaurant: cartRestaurant,
     clearCart,
   } = useUser();
@@ -105,16 +103,6 @@ export default function RestaurantDetailsScreen() {
     const dir = document.documentElement.getAttribute("dir");
     setDirection(dir === "rtl" ? "rtl" : "ltr");
   }, []);
-  // Transform cart items when restaurant data is loaded - only once when dependencies change
-  useEffect(() => {
-    if (data?.restaurant && cart.length > 0) {
-      const transformedCart = transformCartWithFoodInfo(cart, data.restaurant);
-      if (JSON.stringify(transformedCart) !== JSON.stringify(cart)) {
-        updateCart(transformedCart);
-      }
-    }
-  }, [data?.restaurant, cart?.length, transformCartWithFoodInfo, updateCart]);
-
   // Filter food categories based on search term
   const allDeals = useMemo(
     () =>
@@ -287,6 +275,8 @@ export default function RestaurantDetailsScreen() {
     isAvailable: data?.restaurant?.isAvailable ?? true,
     openingTimes: data?.restaurant?.openingTimes ?? [],
     isActive: data?.restaurant?.isActive ?? true,
+    openingOverride: data?.restaurant?.openingOverride,
+    openingOverrideUntil: data?.restaurant?.openingOverrideUntil,
   };
 
   const restaurantInfoModalProps = {
@@ -298,6 +288,9 @@ export default function RestaurantDetailsScreen() {
     location: data?.restaurant?.location ?? "N/A",
     isAvailable: data?.restaurant?.isAvailable ?? true,
     openingTimes: data?.restaurant?.openingTimes ?? [],
+    isActive: data?.restaurant?.isActive,
+    openingOverride: data?.restaurant?.openingOverride,
+    openingOverrideUntil: data?.restaurant?.openingOverrideUntil,
     description: data?.restaurant?.description ?? t("restaurant_modal_label"),
     deliveryTime: data?.restaurant?.deliveryTime ?? "...",
     deliveryTax: data?.restaurant?.deliveryTax ?? 0,
@@ -829,7 +822,7 @@ export default function RestaurantDetailsScreen() {
 
                         <div className="flex items-center gap-2">
                           <span className="text-secondary-color dark:text-primary-color text-base sm:text-lg font-semibold">
-                            {CURRENCY_SYMBOL} {meal.variations[0].price}
+                            {CURRENCY_SYMBOL} {meal.variations[0].discountedUnitPrice ?? meal.variations[0].price}
                           </span>
                         </div>
                       </div>

@@ -170,7 +170,10 @@ export default function AddressesMain() {
       <UserAddressComponent
         editAddress={editAddress}
         visible={isUserAddressModalOpen}
-        onHide={() => setIsUserAddressModalOpen(false)}
+        onHide={() => {
+          setIsUserAddressModalOpen(false);
+          setEditAddress(null);
+        }}
       />
     </>
   );

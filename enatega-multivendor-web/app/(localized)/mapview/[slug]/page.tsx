@@ -3,7 +3,6 @@ import useNearByRestaurantsPreview from "@/lib/hooks/useNearByRestaurantsPreview
 import { FC, use, useEffect, useState } from "react";
 import Loader from "./components/Loader";
 import DisplayError from "./components/DisplayError";
-import { useConfig } from "@/lib/context/configuration/configuration.context";
 import Map from "./components/Map";
 import SideList from "./components/SideList";
 import dynamic from "next/dynamic";
@@ -31,8 +30,6 @@ const MapView: FC<MapViewPageProps> = ({ params }) => {
 
     const { error, loading, restaurantsData, groceriesData } =
         useNearByRestaurantsPreview(true, 1, 110);
-
-    const { GOOGLE_MAPS_KEY } = useConfig();
 
     const data = slug === "restaurants" ? restaurantsData : groceriesData;
 
@@ -65,7 +62,6 @@ const MapView: FC<MapViewPageProps> = ({ params }) => {
                     {/* RIGHT MAP */}
                     <div className="flex-[0.65] xl:flex-[0.75] h-screen overflow-y-auto">
                         <Map
-                            apiKey={GOOGLE_MAPS_KEY}
                             data={enhancedData}
                             center={center}
                         />
@@ -92,7 +88,6 @@ const MapView: FC<MapViewPageProps> = ({ params }) => {
 
                     <div className="flex-[0.65] xl:flex-[0.75] h-screen overflow-y-auto hidden md:flex">
                         <Map
-                            apiKey={GOOGLE_MAPS_KEY}
                             data={enhancedData}
                             center={center}
                         />

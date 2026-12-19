@@ -76,6 +76,8 @@ goodbite-multivendor-app
 backend/.env
 backend/.venv/
 backend/*.sqlite3
+backend/media/
+backend/backups/
 backend/__pycache__/
 backend/**/__pycache__/
 **/.env.local

@@ -10,10 +10,12 @@ const AppleStoreLink =
   "https://apps.apple.com/pk/app/enatega-multivendor/id1526488093";
 import Logo from "@/lib/utils/assets/svg/Logo";
 import { useTranslations } from "next-intl";
+import { useMultiVendorAppearance } from "@/lib/context/multivendor-appearance";
 
 const AppLinks = () => {
 
   const t = useTranslations()
+  const appearance = useMultiVendorAppearance();
   const [isLogin, setIsLogin] = useState(false);
   const router = useRouter();
   const handleButtonClick = (url: string) => {
@@ -34,10 +36,13 @@ const AppLinks = () => {
   return (
     <div>
       <div className="text-[20px] mb-4 font-extrabold text-white cursor-pointer" onClick={logoClickHandler}>
-        <Logo fillColor="#FFFFFFFF" darkmode="#FFFFFFFF" />
+        {appearance ? appearance.logo
+          ? <img src={appearance.logo} alt={appearance.name} className="max-h-12 max-w-[190px] object-contain" />
+          : <span>{appearance.name}</span>
+          : <Logo fillColor="#FFFFFFFF" darkmode="#FFFFFFFF" />}
       </div>
 
-      <div className="flex gap-2 flex-wrap">
+      {(!appearance || appearance.footerSections === null) && <div className="flex gap-2 flex-wrap">
         <button onClick={() => handleButtonClick(AppleStoreLink)}>
           {/* eslint-disable-next-line @next/next/no-img-element */}
           <img
@@ -61,7 +66,7 @@ const AppLinks = () => {
             }
           />
         </button>
-      </div>
+      </div>}
     </div>
   );
 };

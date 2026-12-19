@@ -17,6 +17,8 @@ import { RIDER_EARNINGS_GRAPH } from "@/lib/apollo/queries/earnings.query";
 // Hooks
 import { useApptheme } from "@/lib/context/global/theme.context";
 import { useUserContext } from "@/lib/context/global/user.context";
+import { useTaxiDriver } from "@/lib/context/global/taxi-driver.context";
+import { formatColones } from "@/lib/utils/taxi";
 import { QueryResult, useQuery } from "@apollo/client";
 import { useTranslation } from "react-i18next";
 
@@ -40,6 +42,7 @@ export default function EarningsMain() {
 
   // Contexts
   const { userId, setModalVisible } = useUserContext();
+  const { isTaxiDriver, state: taxiState } = useTaxiDriver();
 
   // Queries
   const { loading: isRiderEarningsLoading, data: riderEarningsData } = useQuery(
@@ -96,11 +99,22 @@ export default function EarningsMain() {
     [setModalVisible],
   );
 
-  // If loading
-  if (isRiderEarningsLoading) return <EarningScreenMainLoading />;
+  const taxiEarnings = isTaxiDriver && taxiState ? (
+    <View style={{ padding: 16, gap: 4 }}>
+      <Text style={{ color: appTheme.fontMainColor, fontWeight: "700", fontSize: 18 }}>
+        {t("Taxi earnings")}: {formatColones(taxiState.taxiEarnings)}
+      </Text>
+      <Text style={{ color: appTheme.fontSecondColor }}>
+        {t("Completed cash trips, not a wallet balance")}
+      </Text>
+    </View>
+  ) : null;
+
+  if (isRiderEarningsLoading) return <View>{taxiEarnings}<EarningScreenMainLoading /></View>;
 
   return (
     <View style={{ backgroundColor: appTheme.screenBackground }}>
+      {taxiEarnings}
       <EarningsBarChart
         data={barData}
         width={700}

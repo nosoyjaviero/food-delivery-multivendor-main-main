@@ -24,6 +24,7 @@ export interface IRestaurant {
   reviewAverage: number;
   distanceWithCurrentLocation?: number;
   freeDelivery?: boolean;
+  deliveryRate?: number | null;
   acceptVouchers?: boolean;
   location: IRestaurantLocation;
   orderId: string;

@@ -6,7 +6,7 @@ export interface IActiveOrders {
   isPickedUp: boolean;
   zone: {
     _id: string;
-  };
+  } | null;
   orderId: string;
   deliveryAddress: {
     location: {
@@ -75,7 +75,7 @@ export interface GeolocationCoordinates {
 }
 
 export interface IGetActiveOrders {
-  getActiveOrders: { totalCount: number; orders: IActiveOrders[] };
+  getActiveOrders: { totalCount: number; orders: IActiveOrders[] } | null;
 }
 
 export interface IRidersByZone {

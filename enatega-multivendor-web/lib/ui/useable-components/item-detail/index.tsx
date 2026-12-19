@@ -255,7 +255,7 @@ export default function FoodItemDetail(props: IFoodItemDetalComponentProps) {
   const calculateTotalPrice = () => {
     if (!selectedVariation) return 0;
 
-    let totalPrice = selectedVariation.price;
+    let totalPrice = selectedVariation.discountedUnitPrice ?? selectedVariation.price;
 
     // Add prices for selected addons
     Object.entries(selectedAddonOptions).forEach(([, selected]) => {
@@ -333,7 +333,7 @@ export default function FoodItemDetail(props: IFoodItemDetalComponentProps) {
         </h2>
         <p className="text-secondary-color font-[600] text-[14px] md:text-[15px] lg:text-[16px] mb-2">
           {CURRENCY_SYMBOL}
-          {selectedVariation?.price.toFixed(2)}
+          {(selectedVariation?.discountedUnitPrice ?? selectedVariation?.price)?.toFixed(2)}
         </p>
         <p className="font-inter font-normal text-gray-500 dark:text-gray-300 text-[12px] md:text-[13px] lg:text-[14px] leading-[18px] md:leading-[20px]">
           {foodItem?.description}

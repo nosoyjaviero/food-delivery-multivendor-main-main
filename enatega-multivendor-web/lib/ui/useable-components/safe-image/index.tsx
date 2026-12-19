@@ -7,11 +7,26 @@ import { normalizeMediaUrl } from "@/lib/utils/media-url";
 
 export const FALLBACK_IMAGE_SRC = "/assets/images/png/freshGroceries.jpg";
 
-function shouldBypassOptimization(src: ImageProps["src"]) {
-  return (
-    typeof src === "string" &&
-    (src.startsWith("blob:") || src.startsWith("data:"))
-  );
+export function resolveImageSource(
+  src: ImageProps["src"] | null | undefined,
+  mediaBaseUrl: string,
+): ImageProps["src"] {
+  if (typeof src !== "string") return src ?? FALLBACK_IMAGE_SRC;
+
+  const normalizedSrc = normalizeMediaUrl(src, mediaBaseUrl);
+  return normalizedSrc || FALLBACK_IMAGE_SRC;
+}
+
+export function shouldBypassOptimization(src: ImageProps["src"], mediaBaseUrl: string) {
+  if (typeof src !== "string") return false;
+  if (src.startsWith("blob:") || src.startsWith("data:")) return true;
+  try {
+    const url = new URL(src);
+    return url.origin === new URL(mediaBaseUrl).origin &&
+      url.pathname.startsWith("/media/visual-editor/");
+  } catch {
+    return false;
+  }
 }
 
 function getImageKey(src: ImageProps["src"]) {
@@ -28,10 +43,7 @@ export default function Image(props: ImageProps) {
   const { mode } = useAppMode();
   const mediaBaseUrl = getModeEnvironment(mode).restUrl;
   const source = useMemo(
-    () =>
-      typeof props.src === "string"
-        ? normalizeMediaUrl(props.src, mediaBaseUrl)
-        : props.src,
+    () => resolveImageSource(props.src, mediaBaseUrl),
     [mediaBaseUrl, props.src],
   );
   const [imgSrc, setImgSrc] = useState(source);
@@ -47,7 +59,7 @@ export default function Image(props: ImageProps) {
       {...props}
       key={getImageKey(imgSrc)}
       src={imgSrc}
-      unoptimized={props.unoptimized ?? shouldBypassOptimization(imgSrc)}
+      unoptimized={props.unoptimized ?? shouldBypassOptimization(imgSrc, mediaBaseUrl)}
       onError={(event) => {
         props.onError?.(event);
 

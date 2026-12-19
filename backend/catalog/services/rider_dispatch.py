@@ -22,7 +22,7 @@ class RiderCandidate:
 def rank_rider_candidates(
     candidates: Iterable[RiderCandidate],
     *,
-    zone_id: str,
+    zone_id: str | None = None,
     initial_radius_km: float = INITIAL_SEARCH_RADIUS_KM,
     maximum_radius_km: float = MAX_SEARCH_RADIUS_KM,
 ) -> list[RiderCandidate]:
@@ -39,7 +39,7 @@ def rank_rider_candidates(
         for rider in candidates
         if rider.is_active
         and rider.is_available
-        and rider.zone_id == zone_id
+        and (zone_id is None or rider.zone_id == zone_id)
         and rider.vehicle_type in SUPPORTED_VEHICLE_TYPES
         and isfinite(rider.distance_km)
         and isfinite(rider.eta_minutes)

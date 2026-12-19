@@ -6,12 +6,14 @@ import { Platform, Pressable, Text, View } from "react-native";
 
 // Hooks
 import { useApptheme } from "@/lib/context/global/theme.context";
+import { useTaxiDriver } from "@/lib/context/global/taxi-driver.context";
 import { useTranslation } from "react-i18next";
 
 export default function Layout() {
   // Hooks
   const { t } = useTranslation();
   const { appTheme } = useApptheme();
+  const { isTaxiDriver } = useTaxiDriver();
   return (
     <Tabs
       // initialRouteName="processing"
@@ -67,7 +69,9 @@ export default function Layout() {
           backgroundColor: appTheme.themeBackground,
         },
 
-        tabBarStyle: Platform.select({
+        tabBarStyle: isTaxiDriver
+          ? { display: "none" }
+          : Platform.select({
           ios: {
             position: "absolute",
             top: 0,

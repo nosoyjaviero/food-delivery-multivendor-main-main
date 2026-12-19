@@ -1,4 +1,5 @@
 import * as Location from "expo-location";
+import { Platform } from "react-native";
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 
 // Interfaces§
@@ -91,15 +92,17 @@ export const AuthProvider: React.FC<IAuthProviderProps> = ({
         }
       }
 
-      try {
-        const hasLocationUpdates =
-          await Location.hasStartedLocationUpdatesAsync("RIDER_LOCATION");
-        if (hasLocationUpdates) {
-          await Location.stopLocationUpdatesAsync("RIDER_LOCATION");
-        }
-      } catch (locationError) {
-        if (__DEV__) {
-          console.log("Error stopping location updates:", locationError);
+      if (Platform.OS !== "web") {
+        try {
+          const hasLocationUpdates =
+            await Location.hasStartedLocationUpdatesAsync("RIDER_LOCATION");
+          if (hasLocationUpdates) {
+            await Location.stopLocationUpdatesAsync("RIDER_LOCATION");
+          }
+        } catch (locationError) {
+          if (__DEV__) {
+            console.log("Error stopping location updates:", locationError);
+          }
         }
       }
     } catch (e) {
